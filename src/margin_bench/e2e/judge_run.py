@@ -1,11 +1,13 @@
 """`python -m margin_bench.e2e.judge_run`: judge every result file of a work folder that has no verdict yet (docs/plans/longmemeval-adapter.md section 5).
 
-    python -m margin_bench.e2e.judge_run --work <work folder> --judge-url <chat server URL> [--questions <longmemeval json>] [--audit-precheck]
+    python -m margin_bench.e2e.judge_run --work <work folder> --judge-url <chat server URL> [--questions <longmemeval json>] [--retry-errors]
 
-Walks `<work>/results/**/*.json` in sorted order. For each file with no `<work>/judged/<same relative path>`, the pre-check runs and, when it is undecided, the model
-judge (judge/judge.py: the official prompt, one user message, temperature 0, 10 tokens, the fixed seed, thinking off) asks the server at `--judge-url`. The verdict
+Walks `<work>/results/**/*.json` in sorted order. For each file with no `<work>/judged/<same relative path>`, the model
+judge (judge/judge.py: the official prompt, one user message, temperature 0, 10 tokens, the fixed seed, thinking off) asks the server at `--judge-url`; it ALWAYS gives the
+label, and the deterministic pre-check is stored beside it (`precheck`) as a cross-check. An unusable reply (HTTP error, empty, no yes or no) is a written verdict with
+`path: "error"`: the analysis leaves it out and counts it, the batch goes on, and a resume does not ask it again unless `--retry-errors` is given. The verdict
 (`Verdict.as_json()`, the shape analysis/outcomes.py reads) is written atomically, so a killed run leaves whole files only and the next run skips them: a restart
-costs nothing already done. `--audit-precheck` also asks the model on pre-checked answers (their disagreements go on the hand list).
+costs nothing already done.
 
 The judge server is NOT the answerer's: the operator starts it (a fresh llama-server process with the same Qwen4 GGUF, `-c 8192 -np 1`), and this module never starts or
 touches the servers of `run.py`. A prompt carries the question, the gold answer and the response only (judge/prompts.py): no tools, no chat history, no Margin context.
@@ -54,6 +56,16 @@ def pending(work: Path) -> list[Path]:
     return [p.relative_to(base) for p in result_files(work) if not (work / "judged" / p.relative_to(base)).is_file()]
 
 
+def clear_errors(work: Path) -> int:
+    """Delete the error verdicts so the next pass asks again; returns how many."""
+    cleared = 0
+    for path in sorted((work / "judged").rglob("*.json")) if (work / "judged").is_dir() else []:
+        if get_str(as_dict(json.loads(path.read_text(encoding="utf-8")), str(path)), "path") == "error":
+            path.unlink()
+            cleared += 1
+    return cleared
+
+
 def judge_input(result: dict[str, object], questions: dict[str, Question], where: Path) -> JudgeInput:
     qid = get_str(result, "qid")
     question = questions.get(qid)
@@ -62,13 +74,13 @@ def judge_input(result: dict[str, object], questions: dict[str, Question], where
     return JudgeInput(qid, get_str(result, "qtype") or question.type, question.text, question.answer, get_str(result, "answer"))
 
 
-def judge_pending(work: Path, judge: ChatJudge, questions: dict[str, Question], audit: bool) -> int:
+def judge_pending(work: Path, judge: ChatJudge, questions: dict[str, Question]) -> int:
     """Judge and write every pending result; returns how many verdicts were written."""
     written = 0
     for rel in pending(work):
         source = work / "results" / rel
         result = as_dict(json.loads(source.read_text(encoding="utf-8")), str(source))
-        verdict = judge_answer(judge, judge_input(result, questions, source), audit_precheck=audit)
+        verdict = judge_answer(judge, judge_input(result, questions, source))
         atomic_write(work / "judged" / rel, json.dumps(verdict.as_json(), indent=1, ensure_ascii=False) + "\n")
         written += 1
     return written
@@ -97,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--judge-url", required=True, help="the judge's own chat server (not the answerer's)")
     p.add_argument("--questions", type=Path, help="the LongMemEval json with the gold answers (default: <work>/questions.json)")
-    p.add_argument("--audit-precheck", action="store_true", help="ask the model on pre-checked answers too, to list disagreements")
+    p.add_argument("--retry-errors", action="store_true", help="ask again the answers whose earlier verdict was an error (an unusable judge reply)")
     args = p.parse_args(argv)
     try:
         refuse_live_url(args.judge_url)
@@ -108,8 +120,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not path.is_file():
         raise SystemExit(f"{path}: the questions file (gold answers) is needed; pass --questions")
     questions = {q.id: q for q in load(path)}
+    if args.retry_errors:
+        print(f"{clear_errors(args.work)} error verdict(s) cleared", flush=True)
     try:
-        written = judge_pending(args.work, ChatJudge(args.judge_url), questions, args.audit_precheck)
+        written = judge_pending(args.work, ChatJudge(args.judge_url), questions)
     except (JudgeError, ShapeError) as error:
         print(f"stopped: {error}; the verdicts written so far stay, run it again to resume")
         return 1

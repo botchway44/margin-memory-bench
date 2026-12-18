@@ -28,7 +28,7 @@ def render_failures(found: outcomes.Outcomes, kept: int, why: dict[str, list[str
     lines = ["## Questions left out", "", f"Every headline table uses the {kept} question(s) that have a judged answer in every arm. Left out: {len(why)}.", ""]
     lines += [f"- `{qid}`: " + "; ".join(reasons) for qid, reasons in why.items()] or ["None."]
     dropped = sum(len(v) for v in found.failed.values())
-    lines += ["", f"{dropped} run(s) failed twice and were dropped (records in `failed/`); {sum(len(v) for v in found.unjudged.values())} result file(s) have no verdict yet.", ""]
+    lines += ["", f"{dropped} run(s) failed twice and were dropped (records in `failed/`); {sum(len(v) for v in found.unjudged.values())} result file(s) have no verdict yet; {sum(len(v) for v in found.judge_errors.values())} judge reply(ies) were unusable.", ""]
     return "\n".join(lines)
 
 

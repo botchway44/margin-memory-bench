@@ -183,3 +183,11 @@ def test_one_common_question_set_is_used_in_every_headline_table(tmp_path: Path)
     assert "| 1 | 64K | live | 35 |" in files["T4.md"] and "| 1 | 64K | live | 36 |" not in files["T4.md"]
     assert "| P1 64K | Margin-FTS5 | floor | 35 |" in files["comparisons.md"]
     assert "q07" in files["failures.md"] and "failed twice" in files["failures.md"] and "margin" in files["failures.md"]
+
+
+def test_a_judge_error_verdict_is_left_out_and_counted(tmp_path: Path) -> None:
+    fakeset.write(tmp_path, "floor", 1, fakeset.W16, [7])
+    verdict = tmp_path / "judged" / "bg-off" / "mode1" / str(fakeset.W16) / "floor" / "q07.r1.json"
+    verdict.write_text('{"question_id": "q07", "path": "error", "error": "empty reply", "official": false, "strict": false}', encoding="utf-8")
+    got = outcomes.load(tmp_path)
+    assert "q07" not in got.get(("floor", 1, fakeset.W16)) and got.judge_errors[("floor", 1, fakeset.W16)] == ["q07"] and len(got.get(("floor", 1, fakeset.W16))) == 35

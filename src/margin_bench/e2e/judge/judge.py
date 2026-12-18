@@ -1,14 +1,15 @@
-"""Judge one answer: the pre-check first, the model when the pre-check is undecided. Every Verdict records which path decided.
+"""Judge one answer: the MODEL gives the label (the official protocol); the deterministic pre-check is kept beside it as a cross-check only.
 
-`path` is "precheck" (decided without a model) or "model". With `audit_precheck=True` the model is asked as well when the pre-check decided, and its reply is kept in
-`audit_reply` so a disagreement can go on the hand list (the plan, section 5); the pre-check still decides the label.
+`path` is "model" (a usable reply; `official` and `strict` are read from it after `<think>` blocks are removed) or "error" (the server answered with an error status, an empty
+reply, or text with neither yes nor no: `error` says which, the labels are false and the analysis leaves the verdict out and counts it). The pre-check never decides: its
+decision sits in `precheck`, and `precheck_disagrees` lists the answers where it and the model differ, for the hand list (plan, section 5).
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from .client import ChatJudge, official_label, strict_label
+from .client import ChatJudge, JudgeUnusable, official_label, strict_label, usable
 from .precheck import precheck
 from .prompts import build_prompt, is_abstention
 
@@ -27,20 +28,20 @@ class Verdict:
     question_id: str
     question_type: str
     abstention: bool
-    path: str  # "precheck" | "model"
-    precheck: str  # "yes" | "no" | "undecided"
+    path: str  # "model" | "error"
+    precheck: str  # "yes" | "no" | "undecided": the cross-check, never the label
     precheck_reason: str
-    reply: str  # the model's raw reply; empty when the pre-check decided
+    reply: str  # the model's raw reply
     official: bool
     strict: bool
-    audit_reply: str  # the model's raw reply on a pre-checked answer (audit mode); else empty
+    error: str = ""  # why the verdict is an error; empty otherwise
 
     def as_json(self) -> dict[str, object]:
         return asdict(self)
 
     @property
     def precheck_disagrees(self) -> bool:
-        return self.path == "precheck" and bool(self.audit_reply) and official_label(self.audit_reply) != self.official
+        return self.path == "model" and self.precheck != "undecided" and (self.precheck == "yes") != self.official
 
 
 def ask_model(judge: ChatJudge, item: JudgeInput) -> str:
@@ -48,13 +49,14 @@ def ask_model(judge: ChatJudge, item: JudgeInput) -> str:
     return judge.ask(prompt)
 
 
-def judge_answer(judge: ChatJudge, item: JudgeInput, audit_precheck: bool = False) -> Verdict:
+def judge_answer(judge: ChatJudge, item: JudgeInput) -> Verdict:
     abstention = is_abstention(item.question_id)
     checked = precheck(item.question_type, item.gold, item.response, abstention)
-    qid, qtype, decision, why = item.question_id, item.question_type, checked.decision, checked.reason
-    if decision != "undecided":
-        label = decision == "yes"
-        audit = ask_model(judge, item) if audit_precheck else ""
-        return Verdict(qid, qtype, abstention, "precheck", decision, why, "", label, label, audit)
-    reply = ask_model(judge, item)
-    return Verdict(qid, qtype, abstention, "model", decision, why, reply, official_label(reply), strict_label(reply), "")
+    qid, qtype = item.question_id, item.question_type
+    try:
+        reply = ask_model(judge, item)
+    except JudgeUnusable as error:
+        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, "", False, False, str(error))
+    if not usable(reply):
+        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, reply, False, False, "the reply has neither yes nor no")
+    return Verdict(qid, qtype, abstention, "model", checked.decision, checked.reason, reply, official_label(reply), strict_label(reply))
