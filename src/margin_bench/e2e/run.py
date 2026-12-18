@@ -25,7 +25,7 @@ from . import asktools, memcheck, paths, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
-from .jsonx import as_list, as_str, get_str, parse_object
+from .jsonx import as_list, as_str, get_int, get_str, parse_object
 from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
 from .results import Key, ResultStore
@@ -126,8 +126,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
-    gone: set[str] = set() if args.retry_failed else {get_str(record, "qid") for _, record in store.failed_records()}  # dropped from ALL arms
-    dropped = [t for t in plan if t[0].id in gone and not store.done(keys[t])]
+    gone: set[tuple[str, int, int]] = set() if args.retry_failed else {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in store.failed_records()}  # per (question, mode, window) cell
+    dropped = [t for t in plan if (t[0].id, t[1], t[2]) in gone and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if args.dry_run:
