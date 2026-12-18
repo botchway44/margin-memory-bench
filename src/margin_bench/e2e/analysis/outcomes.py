@@ -1,0 +1,136 @@
+"""Result files + judge verdicts -> per-question outcomes.
+
+Layout under the work folder (S1's `results.Key.relative`, mirrored for the judge):
+
+    results/bg-<on|off>/mode<M>/<W>/<arm>/<qid>.r<k>.json     the answer (S1's Result)
+    judged/bg-<on|off>/mode<M>/<W>/<arm>/<qid>.r<k>.json      the judge's Verdict (judge.Verdict.as_json: `official` and `strict` are booleans)
+
+A result with no verdict is counted as unjudged and left out of every accuracy (never counted wrong). Analysis uses repeat 1 (plan section 4, decided before any run).
+The reference arms (floor, oracle, paper-oracle) are stored as Mode 1 whatever Mode the Margin arm ran in, so `cell()` looks them up there.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..arms import REFERENCE_ARMS
+from ..jsonx import ShapeError, as_dict, get_int, get_str
+
+ORACLE_WINDOW = 65_536  # the plan fixes the oracle at 64K
+
+
+@dataclass(frozen=True)
+class Outcome:
+    qid: str
+    qtype: str
+    abstention: bool
+    correct: bool
+    result: dict[str, object]
+
+
+Cell = tuple[str, int, int]  # (arm, mode, window)
+
+
+def cell(arm: str, mode: int, window: int) -> Cell:
+    """The key of an arm's results: a reference arm is always Mode 1."""
+    return (arm, 1 if arm in REFERENCE_ARMS else mode, window)
+
+
+@dataclass
+class Outcomes:
+    cells: dict[Cell, dict[str, Outcome]] = field(default_factory=dict)
+    unjudged: dict[Cell, list[str]] = field(default_factory=dict)
+
+    def get(self, key: Cell) -> dict[str, Outcome]:
+        return self.cells.get(key, {})
+
+    def arms(self) -> list[str]:
+        return sorted({k[0] for k in self.cells})
+
+    def windows(self, arm: str, mode: int) -> list[int]:
+        return sorted({k[2] for k in self.cells if k[0] == arm and k[1] == (1 if arm in REFERENCE_ARMS else mode)})
+
+
+def accuracy(outcomes: dict[str, Outcome]) -> float | None:
+    return sum(o.correct for o in outcomes.values()) / len(outcomes) if outcomes else None
+
+
+def _parse_name(name: str) -> tuple[str, int] | None:
+    stem = name.removesuffix(".json")
+    qid, _, repeat = stem.rpartition(".r")
+    return (qid, int(repeat)) if qid and repeat.isdigit() else None
+
+
+def load(work: Path, label: str = "official", background: str = "off", repeat: int = 1) -> Outcomes:
+    if label not in ("official", "strict"):
+        raise ValueError("label must be official or strict")
+    out = Outcomes()
+    base = work / "results" / f"bg-{background}"
+    for path in sorted(base.glob("mode*/*/*/*.json")):
+        parsed = _parse_name(path.name)
+        if parsed is None or parsed[1] != repeat:
+            continue
+        mode_dir, window_dir, arm = path.parents[2].name, path.parents[1].name, path.parent.name
+        key: Cell = (arm, int(mode_dir.removeprefix("mode")), int(window_dir))
+        result = as_dict(json.loads(path.read_text(encoding="utf-8")), str(path))
+        verdict_path = work / "judged" / path.relative_to(work / "results")
+        if not verdict_path.is_file():
+            out.unjudged.setdefault(key, []).append(parsed[0])
+            continue
+        verdict = as_dict(json.loads(verdict_path.read_text(encoding="utf-8")), str(verdict_path))
+        flag = verdict.get(label)
+        if not isinstance(flag, bool):
+            raise ShapeError(f"{verdict_path}: `{label}` must be true or false")
+        out.cells.setdefault(key, {})[parsed[0]] = Outcome(parsed[0], get_str(result, "qtype"), result.get("abstention") is True, flag, result)
+    return out
+
+
+@dataclass(frozen=True)
+class Paired:
+    """Two cells over the questions both have: aligned lists and the discordant counts."""
+
+    qids: tuple[str, ...]
+    a: tuple[bool, ...]
+    b: tuple[bool, ...]
+
+    @property
+    def n(self) -> int:
+        return len(self.qids)
+
+    @property
+    def only_a(self) -> int:
+        return sum(1 for x, y in zip(self.a, self.b) if x and not y)
+
+    @property
+    def only_b(self) -> int:
+        return sum(1 for x, y in zip(self.a, self.b) if y and not x)
+
+
+def pair(a: dict[str, Outcome], b: dict[str, Outcome], only: frozenset[str] | None = None) -> Paired:
+    ids = sorted(q for q in a.keys() & b.keys() if only is None or q in only)
+    return Paired(tuple(ids), tuple(a[q].correct for q in ids), tuple(b[q].correct for q in ids))
+
+
+def calls_of(result: dict[str, object]) -> list[dict[str, object]]:
+    raw = result.get("tool_calls")
+    return [as_dict(c, "tool call") for c in raw] if isinstance(raw, list) else []
+
+
+def cost_of(result: dict[str, object]) -> dict[str, int]:
+    ms = result.get("ms")
+    stages = as_dict(ms, "ms") if isinstance(ms, dict) else {}
+    return {k: get_int(stages, k) for k in ("feed", "ask")}
+
+
+def live_of(result: dict[str, object]) -> bool | None:
+    """`evidence_live_at_question` of a result file: True or False, None when the field is missing (an older file) or null."""
+    value = result.get("evidence_live_at_question")
+    return value if isinstance(value, bool) else None
+
+
+def evidence_tool_of(result: dict[str, object]) -> str | None:
+    """`evidence_tool`: the tool name, "" when measured and no tool held the evidence, None when missing or null."""
+    value = result.get("evidence_tool")
+    return value if isinstance(value, str) else None
