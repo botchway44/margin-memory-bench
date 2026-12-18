@@ -94,7 +94,18 @@ def recovery(margin: Sequence[bool], floor: Sequence[bool], oracle: Sequence[boo
     return stat
 
 
-def recovery_point(margin: Sequence[bool], floor: Sequence[bool], oracle: Sequence[bool]) -> float | None:
+MIN_GAP = 5  # questions: the owner-suggested smallest oracle - floor gap for which a recovery is worth printing
+
+
+def recovery_gap(floor: Sequence[bool], oracle: Sequence[bool]) -> int:
+    """oracle minus floor, in questions: the denominator of recovery. A recovery over a gap of 1 or 2 questions is noise divided by noise."""
+    return sum(int(o) - int(f) for f, o in zip(floor, oracle))
+
+
+def recovery_point(margin: Sequence[bool], floor: Sequence[bool], oracle: Sequence[bool], min_gap: int = MIN_GAP) -> float | None:
+    """The recovery of the whole sample, or None when the gap (oracle - floor) is below `min_gap` questions or not above 0."""
+    if recovery_gap(floor, oracle) < max(1, min_gap):
+        return None
     return recovery(margin, floor, oracle)(list(range(len(margin))))
 
 

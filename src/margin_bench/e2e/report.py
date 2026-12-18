@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .analysis import comparisons, outcomes, power, tables, tables_cost
+from .analysis.stats import MIN_GAP
 from .jsonx import as_list, as_str, parse_object
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +33,7 @@ def render_failures(found: outcomes.Outcomes, kept: int, why: dict[str, list[str
     return "\n".join(lines)
 
 
-def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None, oracle_window: int) -> dict[str, str]:
+def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None, oracle_window: int, min_gap: int = MIN_GAP) -> dict[str, str]:
     """Every output file as name -> markdown. The headline tables use ONE common question set (the questions present and judged in every cell); `failures.md` lists the rest."""
     common, why = found.common()
     full = found
@@ -42,9 +43,9 @@ def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None
         "comparisons.md": comparisons.render(comparisons.evaluate(found, {"hybrid-disagree": secondary})),
         "power.md": power.render(n or 36),
         "T1.md": tables.t1(found),
-        "T2.md": tables.t2(found, oracle_window),
+        "T2.md": tables.t2(found, oracle_window, min_gap),
         "T3.md": tables.t3(found, oracle_window),
-        "T4.md": tables.t4(found, oracle_window),
+        "T4.md": tables.t4(found, oracle_window, min_gap),
         "T5.md": tables_cost.t5(found),
         "T6.md": tables_cost.t6(found),
         "T7.md": tables_cost.t7(found, hand),
@@ -62,10 +63,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--hand-labels", type=Path)
     p.add_argument("--label", choices=("official", "strict"), default="official")
     p.add_argument("--background-jobs", choices=("on", "off"), default="off")
+    p.add_argument("--min-gap", type=int, default=MIN_GAP, help="smallest oracle - floor gap (questions) for which a recovery is printed (default 5)")
     p.add_argument("--oracle-window", type=int, default=outcomes.ORACLE_WINDOW)
     args = p.parse_args(argv)
     found = outcomes.load(args.work, args.label, args.background_jobs)
-    files = build(found, read_ids(args.secondary), args.hand_labels, args.oracle_window)
+    files = build(found, read_ids(args.secondary), args.hand_labels, args.oracle_window, args.min_gap)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
         (args.out / name).write_text(text, encoding="utf-8")

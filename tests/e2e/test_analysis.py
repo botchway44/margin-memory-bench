@@ -191,3 +191,12 @@ def test_a_judge_error_verdict_is_left_out_and_counted(tmp_path: Path) -> None:
     verdict.write_text('{"question_id": "q07", "path": "error", "error": "empty reply", "official": false, "strict": false}', encoding="utf-8")
     got = outcomes.load(tmp_path)
     assert "q07" not in got.get(("floor", 1, fakeset.W16)) and got.judge_errors[("floor", 1, fakeset.W16)] == ["q07"] and len(got.get(("floor", 1, fakeset.W16))) == 35
+
+
+def test_t2_prints_the_gap_and_says_too_small_to_say_below_the_minimum(found: outcomes.Outcomes) -> None:
+    t = tables.Triple(("a", "b", "c", "d"), (True,) * 4, (False,) * 4, (True, False, False, False))
+    assert tables.recovery_cells(t) == ("too small to say", "-")
+    assert tables.recovery_cells(t, min_gap=1)[0] == "4.00"
+    text = tables.t2(found)
+    assert "| gap (oracle - floor, questions) |" in text and "| 18 |" in text and "| too small to say | - |" not in text
+    assert "| too small to say | - | 18 |" in tables.t2(found, min_gap=19)  # the 16K and 64K gaps are 18: below 19, no number

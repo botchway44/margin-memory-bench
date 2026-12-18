@@ -7,9 +7,10 @@ from dataclasses import dataclass
 
 from ..arms import REFERENCE_ARMS
 from .outcomes import ORACLE_WINDOW, Outcome, Outcomes, cell, live_of
-from .stats import Interval, bootstrap, recovery, recovery_point
+from .stats import MIN_GAP, Interval, bootstrap, recovery, recovery_gap, recovery_point
 
 LABELS = {"margin": "Margin-FTS5", "hybrid": "Margin-hybrid", "floor": "floor (no memory)", "oracle": "oracle (Margin, evidence only)", "paper-oracle": "oracle (paper prompt, dated; outside Margin)"}
+GAP_HEAD = "gap (oracle - floor, questions)"
 ARM_ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle")
 
 
@@ -67,8 +68,11 @@ def triple(outcomes: Outcomes, arm: str, mode: int, window: int, oracle_window: 
     return Triple(tuple(ids), tuple(a[q].correct for q in ids), tuple(f[q].correct for q in ids), tuple(o[q].correct for q in ids))
 
 
-def recovery_cells(t: Triple) -> tuple[str, str]:
-    point = recovery_point(t.arm, t.floor, t.oracle)
+def recovery_cells(t: Triple, min_gap: int = MIN_GAP) -> tuple[str, str]:
+    gap = recovery_gap(t.floor, t.oracle)
+    if 0 < gap < min_gap:
+        return "too small to say", "-"
+    point = recovery_point(t.arm, t.floor, t.oracle, min_gap)
     if point is None:
         return "undefined (oracle does not beat floor)", "-"
     interval: Interval | None = bootstrap(len(t.qids), recovery(t.arm, t.floor, t.oracle))
@@ -80,7 +84,7 @@ def _acc(values: Sequence[bool]) -> str:
     return f"{100 * sum(values) / len(values):.1f}%" if values else "-"
 
 
-def t2(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW) -> str:
+def t2(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW, min_gap: int = MIN_GAP) -> str:
     rows: list[list[object]] = []
     for mode in modes_present(outcomes):
         for arm in ("margin", "hybrid"):
@@ -88,12 +92,12 @@ def t2(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW) -> str:
                 t = triple(outcomes, arm, mode, w, oracle_window)
                 if not t.qids:
                     continue
-                point, span = recovery_cells(t)
-                rows.append([mode, LABELS[arm], window_label(w), len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span])
+                point, span = recovery_cells(t, min_gap)
+                rows.append([mode, LABELS[arm], window_label(w), len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span, recovery_gap(t.floor, t.oracle)])
     head = ["## T2. Recovery = (Margin - floor) / (oracle - floor)\n",
-            (f"Oracle = Margin fed only the evidence sessions, at {window_label(oracle_window)}. Floor = the window alone, at the same window as the arm. Questions in all three cells only; "
+            (f"Recovery needs a gap (oracle minus floor) of at least {min_gap} questions; below that the cell says 'too small to say'. Oracle = Margin fed only the evidence sessions, at {window_label(oracle_window)}. Floor = the window alone, at the same window as the arm. Questions in all three cells only; "
              "95% bootstrap interval, 10,000 resamples, seed 20261217.\n")]
-    return "\n".join(head) + "\n" + (md(["mode", "arm", "window", "n", "floor", "arm acc", "oracle", "recovery", "95% interval"], rows) if rows else "No cell has floor, Margin and oracle results yet.\n")
+    return "\n".join(head) + "\n" + (md(["mode", "arm", "window", "n", "floor", "arm acc", "oracle", "recovery", "95% interval", GAP_HEAD], rows) if rows else "No cell has floor, Margin and oracle results yet.\n")
 
 
 def _by_type(d: dict[str, Outcome], asked: dict[str, Outcome], qtype: str) -> str:
@@ -124,7 +128,7 @@ class _Is:
         return self.live.get(qid) is self.want
 
 
-def t4(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW) -> str:
+def t4(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW, min_gap: int = MIN_GAP) -> str:
     out = ["## T4. Evidence still in the window at the question (live) vs folded away\n",
            ("Live = at least one evidence turn (the dataset's `has_answer`) was inside the model's first request of the question, as a user or assistant message, "
             "after every compaction (`evidence_live_at_question` in the result file, measured from the request dumps; definition in margin_bench/e2e/evidence.py): the share the window "
@@ -137,6 +141,6 @@ def t4(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW) -> str:
                 t = triple(outcomes, "margin", mode, w, oracle_window, only=_Is(live, want))
                 if not t.qids:
                     continue
-                point, span = recovery_cells(t)
-                rows.append([mode, window_label(w), name, len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span])
-    return "\n".join(out) + "\n" + (md(["mode", "window", "evidence", "n", "floor", "Margin-FTS5", "oracle", "recovery", "95% interval"], rows) if rows else "No cell has floor, Margin and oracle results yet.\n")
+                point, span = recovery_cells(t, min_gap)
+                rows.append([mode, window_label(w), name, len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span, recovery_gap(t.floor, t.oracle)])
+    return "\n".join(out) + "\n" + (md(["mode", "window", "evidence", "n", "floor", "Margin-FTS5", "oracle", "recovery", "95% interval", GAP_HEAD], rows) if rows else "No cell has floor, Margin and oracle results yet.\n")
