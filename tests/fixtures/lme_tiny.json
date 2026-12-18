@@ -1,0 +1,209 @@
+[
+ {
+  "question_id": "q1",
+  "question_type": "single-session-user",
+  "question": "What degree did I graduate with?",
+  "question_date": "2024/03/01 (Fri) 10:00",
+  "answer": "Business Administration",
+  "haystack_session_ids": [
+   "answer_s1",
+   "s2",
+   "s3"
+  ],
+  "haystack_dates": [
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00",
+   "2024/02/01 (Thu) 09:00"
+  ],
+  "answer_session_ids": [
+   "answer_s1"
+  ],
+  "haystack_sessions": [
+   [
+    {
+     "role": "user",
+     "content": "I graduated with a degree in Business Administration.",
+     "has_answer": true
+    },
+    {
+     "role": "assistant",
+     "content": "Congratulations."
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Plan a pasta dinner."
+    },
+    {
+     "role": "assistant",
+     "content": "Try carbonara."
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "How long is a marathon?"
+    },
+    {
+     "role": "assistant",
+     "content": "26.2 miles."
+    }
+   ]
+  ]
+ },
+ {
+  "question_id": "q2",
+  "question_type": "knowledge-update",
+  "question": "Where do I live now?",
+  "question_date": "2024/03/02 (Sat) 10:00",
+  "answer": "Lisbon",
+  "haystack_session_ids": [
+   "s4",
+   "answer_s5",
+   "s6"
+  ],
+  "haystack_dates": [
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00",
+   "2024/02/01 (Thu) 09:00"
+  ],
+  "answer_session_ids": [
+   "answer_s5"
+  ],
+  "haystack_sessions": [
+   [
+    {
+     "role": "user",
+     "content": "I live in Accra."
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "I moved to Lisbon last week.",
+     "has_answer": true
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Recommend a podcast."
+    }
+   ]
+  ]
+ },
+ {
+  "question_id": "q3",
+  "question_type": "multi-session",
+  "question": "Which two cities did I visit in 2023?",
+  "question_date": "2024/03/03 (Sun) 10:00",
+  "answer": "Porto and Faro",
+  "haystack_session_ids": [
+   "answer_s7",
+   "s8",
+   "answer_s9"
+  ],
+  "haystack_dates": [
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00",
+   "2024/02/01 (Thu) 09:00"
+  ],
+  "answer_session_ids": [
+   "answer_s7",
+   "answer_s9"
+  ],
+  "haystack_sessions": [
+   [
+    {
+     "role": "user",
+     "content": "We spent a week in Porto.",
+     "has_answer": true
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Fix my resume."
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Then a weekend in Faro.",
+     "has_answer": true
+    }
+   ]
+  ]
+ },
+ {
+  "question_id": "q4_abs",
+  "question_type": "single-session-user",
+  "question": "What is my sister's favourite colour?",
+  "question_date": "2024/03/04 (Mon) 10:00",
+  "answer": "You did not mention it.",
+  "haystack_session_ids": [
+   "answer_s10",
+   "s11"
+  ],
+  "haystack_dates": [
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00"
+  ],
+  "answer_session_ids": [
+   "answer_s10"
+  ],
+  "haystack_sessions": [
+   [
+    {
+     "role": "user",
+     "content": "My sister is visiting.",
+     "has_answer": true
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Suggest a board game."
+    }
+   ]
+  ]
+ },
+ {
+  "question_id": "q5",
+  "question_type": "single-session-assistant",
+  "question": "Which museum did you recommend in Lisbon?",
+  "question_date": "2024/03/05 (Tue) 10:00",
+  "answer": "The tile museum",
+  "haystack_session_ids": [
+   "answer_s12",
+   "s13"
+  ],
+  "haystack_dates": [
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00"
+  ],
+  "answer_session_ids": [
+   "answer_s12"
+  ],
+  "haystack_sessions": [
+   [
+    {
+     "role": "user",
+     "content": "Any ideas for a rainy day in Lisbon?"
+    },
+    {
+     "role": "assistant",
+     "content": "Visit the tile museum.",
+     "has_answer": true
+    }
+   ],
+   [
+    {
+     "role": "user",
+     "content": "Tell me a joke."
+    }
+   ]
+  ]
+ }
+]
