@@ -1,0 +1,183 @@
+# Runbook: the S6 pilot
+
+The pilot answers one question before the 50-hour full runs start: **does the whole chain work on a real model, and how long and how big is it?** It uses 3 questions, a real Qwen4 chat model, the small summary model and a judge. Plan: `docs/plans/longmemeval-adapter.md` (sections 2, 4, 5, 7 row S6, 8).
+
+How to read this page: **[checked]** = I ran it (most often with `--dry-run` or by reading the code). **[guess]** = an estimate the pilot replaces. **[not run]** = I could not run it, with the reason. Nothing in this file has been run against a real model.
+
+## 1. What the pilot runs
+
+Questions (3, drawn from the 36 in `src/margin_bench/e2e/fixtures/subset-36.json`; my pick is the first sorted id of each type, **the owner may change it**):
+
+| Id | Type | Sessions in the haystack |
+|---|---|---|
+| `19b5f2b3` | single-session-user | 43 |
+| `1c549ce4` | multi-session | 45 |
+| `6613b389` | temporal-reasoning | 41 |
+
+Conditions, once per repeat (the pilot has two repeats, so everything runs twice):
+
+| Group | Mode | Window | Arms | Runs [checked: `--dry-run`] |
+|---|---|---|---|---|
+| A | 1 (one long chat) | 16K (16384) | margin (FTS5), floor | 6 |
+| B | 1 | 64K (65536) | margin, hybrid, floor, oracle | 12 |
+| C | 2 (one chat per session) | 32K (32768) | margin | 3 |
+
+That is 21 runs per repeat and 42 in all. Floor and oracle have no Mode, so they run as Mode 1 (`run.py`). Hybrid is on one window only (64K, the cheapest feed). The paper-oracle arm is one cheap llama-server call and is not in the pilot; add `--arm paper-oracle` to group B if you want it.
+
+## 2. The servers and what they need
+
+`run.py` starts and stops its own model servers, one pair per window, on free ports. It never uses 8123, 8124, 6026 or 8888 (the process manager refuses those in any command line, in `procs.py`). You start only the judge by hand (section 5).
+
+| Server | Started by | Model file (size) | Context | Command line (from `servers.py`, `hybrid.py`) | Port |
+|---|---|---|---|---|---|
+| Chat (Qwen4) | `run.py`, one per window | `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` and shards 2 and 3: **32.9 GB** together (10.9 MB, 28.0 GB, 4.9 GB) [checked: `ls`] | the window | `llama-server -m <shard 1> --host 127.0.0.1 --port <free> -c <W> -np 1 -ngl 99 -fa on --cache-type-k q8_0 --cache-type-v q8_0 -b 2048 -ub 2048 --no-reasoning-preserve --tools read_file,file_glob_search,grep_search --seed 20261217` | free, picked per run |
+| Summary (gemma) | `run.py`, one per window | `gemma-4-E4B-it-Q3_K_S.gguf`, **3.86 GB** [checked] | 32768 | `llama-server -m <gguf> --host 127.0.0.1 --port <free> -c 32768 -np 1 -ngl 99 -fa on --jinja --temp 0 --seed 20261217` | free |
+| Embedding (hybrid only) | `run.py`, once per run | `bge-small-en-v1.5-q8_0.gguf` (about 37 MB) in `~/margin-bench-data/models/`, checksum in `SHA256SUMS` there [checked: file is listed] | 8192 | `llama-server -m <gguf> --embedding -ngl 0 -t 4 -c 8192 -b 4096 -ub 4096 --host 127.0.0.1 --port <free> --no-webui` (CPU only) | free |
+| Judge (Qwen4 again) | **you**, after the answers (section 5) | same Qwen4 file | 8192 | `llama-server -m <shard 1> --host 127.0.0.1 --port <free> -c 8192 -np 1 -ngl 99 -fa on --jinja --temp 0 --seed 20261217` | free |
+
+Things the code does that differ from the plan, so the pilot reads them as they are:
+- The plan's chat flags include `--cache-ram 0` for determinism; **`servers.py` does not pass it.** The pilot's byte-identity check (section 6) is what decides whether it is needed.
+- `run.py` keeps each window's server pair running until the whole invocation ends. **Run one window per invocation** (as the commands below do), or two Qwen4 servers stay up at once.
+- Background model jobs are off the way the plan says (2d): `run.py` starts the store without `--model`, so page summaries, tree upgrades and the pin observer cannot run. It does **not** use the `--background-jobs off` flag of Margin PR #914, so the pilot does not need that PR.
+- `llama-server` on this machine is build 12774 (commit `171527522`) [checked: `--version`]. Record it in the results; a different build can change numbers.
+
+### Memory on a 48 GB Mac
+
+From the plan (section 8): the Mac has 48 GB, was already paging (24% free) and the owner's Qwen4 holds **12.7 GB resident** on 8123. The Qwen4 file is 32.9 GB; the model is mapped from disk, so a second server may share those pages **[not verified: the pilot measures it]**.
+
+| | With the owner's Margin Qwen4 loaded | With it stopped |
+|---|---|---|
+| Pilot Qwen4 server | 2 to 3 GB extra if pages are shared; about 35 GB if not **[guess]** | about 13 to 15 GB (weights as the app loads them) plus KV **[guess]** |
+| KV cache at 16K / 64K | 0.2-0.3 / 0.7-1.3 GB **[guess, from the plan's per-token sizes]** | same |
+| gemma summary server | about 5 GB [guess] | about 5 GB |
+| bge-small (CPU) | under 0.2 GB | under 0.2 GB |
+| Judge (a second Qwen4 process, run alone after the answers) | as the chat server | as the chat server |
+| Verdict | **may page heavily; the owner's chats slow down and so does the run** | the recommended way for anything past the pilot |
+
+The pilot first runs **with the owner's Qwen4 still loaded** only if the owner agrees (see the checklist); that is how the sharing question gets measured. If the Mac starts paging hard (see section 6, memory), stop, unload the owner's model yourself, and rerun.
+
+Disk: the work folder holds request dumps, logs and store copies. At the last check the data volume had 88 GiB free (90% used) [checked: `df`]. The pilot needs a few GB [guess].
+
+## 3. Before the run: the checklist (tick every line before saying "go")
+
+- [ ] **Margin's Qwen4 on 8123:** stopped (recommended) / left loaded (only for the sharing measurement). Say which: ______. The pilot never starts or stops it; the owner does.
+- [ ] Free disk at least 20 GB: `df -h ~` shows ______.
+- [ ] No other heavy job on the machine (a test suite, a build). The pilot is timed.
+- [ ] A Margin checkout at the **pinned commit** (section 4) with `margin-cli` built; its commit is written down: ______.
+- [ ] Node 24 on the PATH (`/opt/homebrew/opt/node@24/bin`); `uv` and `llama-server` found (`command -v`).
+- [ ] Model files present, with their checksums noted (the run records them in `run.json`; sha256 of the 33 GB file takes a few minutes the first time and is cached): Qwen4 (3 shards), gemma, bge-small.
+- [ ] `~/margin-bench-data/longmemeval/longmemeval_s_cleaned.json` has sha256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (the subset file's `dataset_sha256`).
+- [ ] The three pilot ids are the ones to run (section 1).
+- [ ] The work folders `~/margin-bench-runs/lme-pilot-a` and `-b` do not exist yet (they must be outside any git checkout; `run.py` refuses otherwise).
+- [ ] The owner has read the "how to stop" paragraph (section 7).
+
+## 4. Prepare the command line tool
+
+`margin-cli` is built from a detached checkout so nothing touches the owner's running Margin clone. Pin the commit once and use it for both repeats.
+
+```bash
+export PATH=/opt/homebrew/opt/node@24/bin:$PATH
+git -C <the Margin clone> fetch origin
+git -C <the Margin clone> worktree add --detach "$HOME/margin-pilot-cli" origin/main
+cd "$HOME/margin-pilot-cli/ui/apps/margin-cli"
+(cd ../../lib/harness && npm ci) && (cd ../../lib/agent-core && npm ci) && npm ci
+npm run build:all
+```
+
+`origin/main` already holds #910 (S5: `--workspace`, `stack --data-dir`, `snapshot`), which Mode 2 uses. `npm run check` (which builds both libraries and type-checks) ran clean on a fresh checkout of the same code [checked]; **`npm run build:all` itself I did not run [not run]**. After the build, `ls dist/bin.js` must exist.
+
+Environment for every command below:
+
+```bash
+export PATH=/opt/homebrew/opt/node@24/bin:$PATH
+export MARGIN_REPO="$HOME/margin-pilot-cli"
+export MARGIN_CLI="$MARGIN_REPO/ui/apps/margin-cli/dist/bin.js"
+export LME="$HOME/margin-bench-data/longmemeval/longmemeval_s_cleaned.json"
+export IDS=19b5f2b3,1c549ce4,6613b389
+cd <this repo>
+```
+
+## 5. The commands
+
+`run.py` has no repeat flag; the second repeat is a **second work folder** with the same commands, and the two are compared (section 6). Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
+
+Repeat 1 (use `-a`; for repeat 2 run the same block with `-b`):
+
+```bash
+export WORK="$HOME/margin-bench-runs/lme-pilot-a"
+
+# Group A: Mode 1, 16K
+uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
+  --mode 1 --window 16384 --arm margin --arm floor --background-jobs off --s5
+
+# Group B: Mode 1, 64K, with the hybrid arm
+uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
+  --mode 1 --window 65536 --arm margin --arm hybrid --arm floor --arm oracle --background-jobs off --s5
+
+# Group C: Mode 2, 32K
+uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
+  --mode 2 --window 32768 --arm margin --background-jobs off --s5
+```
+
+Add `--dry-run` to any of them first: it lists what would run and starts nothing [checked: the three give 6, 12 and 3 runs, 0 finished]. A killed run is started again with the same command; finished result files are skipped.
+
+Where results land: `<WORK>/results/bg-off/mode<M>/<window>/<arm>/<qid>.r1.json` (one file per answer, written whole), logs in `<WORK>/logs/<run_id>/` (`summary-*.log`, `chat-*.log`, `cli-*.err.log`, per-window `servers-<W>/*requests.jsonl`), checksums and settings in `<WORK>/run.json` and `sha256-cache.json`.
+
+**Judge, after both repeats** (the answerers are stopped by then):
+
+```bash
+JPORT=$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+llama-server -m "$HOME/.lmstudio/models/ggml-org/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" \
+  --host 127.0.0.1 --port "$JPORT" -c 8192 -np 1 -ngl 99 -fa on --jinja --temp 0 --seed 20261217 \
+  > "$WORK/judge-server.log" 2>&1 &
+JPID=$!   # write this number down
+until curl -fs "http://127.0.0.1:$JPORT/health" >/dev/null; do sleep 5; done
+uv run python -m margin_bench.e2e.judge_run --work "$WORK" --questions "$LME" --judge-url "http://127.0.0.1:$JPORT"
+kill "$JPID"          # that PID only
+```
+
+(Do it for `-a` and `-b`.) `judge_run` refuses a URL on a live port (exit 4) [checked by reading the code]. Verdicts go to `<WORK>/judged/...`. Tables, if wanted: `uv run python -m margin_bench.e2e.report --work "$WORK" --out "$WORK/report"`.
+
+## 6. What to measure, and where to read it
+
+| Measure | Where | How |
+|---|---|---|
+| Minutes per summary | `cli-*.err.log` and the result file's `ms.feed` and `compactions[]`; the gemma server's `summary-*.log` | `ms.feed` divided by the number of compactions; compare with the plan's guess of about 1 minute per summary |
+| Minutes per ask | result file `ms.ask` | per arm and window |
+| Memory high-water mark | the macOS Activity Monitor or `top -l 1 -pid <PID>` on the chat server PID, sampled during a run; plus `memory_pressure` before and after | note the chat server's resident size and the swap used. **No command in the repo records this; sample it by hand [not run]** |
+| `prompt_n` against the CLI's estimate at 16K | result file `prompt_n` (what the server counted) against `compactions[].tokensBefore` and the floor arm's estimate | if `prompt_n` is above the window, 16K overflows: stop and report. Floor's allowance for system text and tools (3,000 tokens) was measured only with the scripted tools |
+| Byte-identity of repeats | `<qid>.r1.json` in `-a` against the same file in `-b` | compare the `answer` field and `request_hashes` for every pair; all 21 pairs equal means one repeat is enough for the full runs |
+| Judge agreement | every pilot answer, by the owner | the owner reads each answer next to the gold answer and says yes or no. The repo has the blind sample export (`judge/handlabel.py`) but **no command line for it [not run]**; for the pilot, read the `answer` fields and `judged/` verdicts side by side |
+| Did `--temp`/`--seed` really apply? | the byte-identity row above | the plan marks this **[not verified]**: the summary server's sampling comes from its flags only |
+
+## 7. How to stop everything (by PID, never by name)
+
+- Normal end, Ctrl-C or SIGTERM to `run.py`: it stops every server it started, by process group, and exits [checked by reading `procs.py` and `run.py`].
+- If the shell was closed and something is left: list only the pilot's processes, for example `ps -axo pid,command | grep -E "llama-server|margin-cli|chatstore" | grep -E "margin-bench-runs|margin-pilot-cli"`, check each command line shows a pilot port or folder, then `kill <that pid>`. **Never** `pkill` or `killall`, and never touch the process on 8123 or 8124 (the owner's Margin).
+- The judge: `kill $JPID` (section 5).
+- Afterwards: `git -C <the Margin clone> worktree remove "$HOME/margin-pilot-cli"` when you are done with it.
+
+## 8. Go / no-go
+
+Read after both repeats and the judge. "Proceed" needs every green row.
+
+| Result | Meaning |
+|---|---|
+| All 42 runs have `cli_exit_code` 0 and a normal `exit` word in the result file (the CLI's own end-of-run word; read a few to see it), no compaction failure (CLI exit code 5 is kept and flagged, never retried), every child PID gone afterwards | green: the chain works |
+| `prompt_n` never above the window at 16K | green. If above: **fix the floor/threshold rule first** (the 16K plan in section 2c assumes the CLI's estimate holds) |
+| 21 of 21 repeat pairs byte-identical | green: full runs use 1 repeat. Some differ: **use 2 repeats** and report the flip rate; if it differs a lot, add `"cache_prompt":false` through `customJson` and time it (plan section 4) |
+| Ask time under 8 minutes with the app's default thinking | green. Over 8: **turn thinking off for every arm and say so** (open question 1 of the plan) |
+| Judge agrees with the owner on at least 90% of the pilot answers (the owner's labels against the judge's `official` label) | green. Below: **fix the judge setup first** (open the disagreements; the plan's fallback is pre-check plus hand labels) |
+| Summary time within about 2x of 1 minute each, so the plan's 50 to 55 hours holds within about 2x | green. Much slower: rewrite plan section 8 with the measured numbers and **ask again before booking nights** |
+| Memory: no heavy paging with the owner's model stopped, and the measured resident size fits in 48 GB with room | green. Heavy paging even then: **fix the context or the server flags first** |
+| The owner's Margin was never touched and its ports were never used | must be true. Otherwise stop |
+
+The pilot ends with plan section 8 rewritten using these numbers (plan, row S6).
+
+## 9. What I could not verify
+
+- Nothing here ran against a real model, a real llama-server or a built `margin-cli`. The `--dry-run` runs only list the work.
+- `npm run build:all`; the scripted-stack tests (`LME_E2E_STACK=1`), which need a built CLI.
+- That `llama-server` applies `--temp 0` and `--seed` to requests that carry no sampling fields (plan: not verified); that the second Qwen4 process shares pages with the owner's; the memory table (guesses).
+- That two work folders are byte-comparable: the run id and wall-clock fields differ by design (the plan compares `answer` and `request_hashes`).
+- Hand-label export has no command line; memory high-water sampling is by hand.
