@@ -45,9 +45,9 @@ def write_hybrid_script(folder: Path) -> Path:
 
 
 @pytest.mark.parametrize("mode", [1, 2])
-def test_hybrid_answers_through_the_proxy_and_records_the_retrieval(cli: Path, tmp_path: Path, mode: int) -> None:
-    work = tmp_path / "work"
-    argv = ["--cli", str(cli), "--work", str(work), "--questions", str(TINY), "--servers", "fake", "--script", str(write_hybrid_script(tmp_path)), "--mode", str(mode), "--window", "4096",
+def test_hybrid_answers_through_the_proxy_and_records_the_retrieval(cli: Path, neutral_dir: Path, mode: int) -> None:
+    work = neutral_dir / "work"
+    argv = ["--cli", str(cli), "--work", str(work), "--questions", str(TINY), "--servers", "fake", "--script", str(write_hybrid_script(neutral_dir)), "--mode", str(mode), "--window", "4096",
             "--ids", "q2", "--arm", "hybrid"]
     assert run.main(argv) == 0
     got = ResultStore(work).read(Key("q2", mode, 4096, "hybrid", False))
@@ -64,6 +64,6 @@ def test_hybrid_answers_through_the_proxy_and_records_the_retrieval(cli: Path, t
     assert isinstance(retrieval["indexed_chats"], int) and retrieval["indexed_chats"] >= 1
     commands = got["commands"]
     assert isinstance(commands, list)
-    asked, fed = commands[-1], commands[-2]
+    asked, fed = commands[-1], next(c for c in commands if len(c) > 2 and c[2] == "ingest")
     assert isinstance(asked, list) and isinstance(fed, list)
     assert asked[asked.index("--store") + 1] != fed[fed.index("--store") + 1]  # ask went to the proxy, the feed straight to the store

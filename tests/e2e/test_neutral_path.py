@@ -53,3 +53,8 @@ def test_two_runs_in_different_folders_differ_raw_but_are_equal_once_the_work_pa
     assert (got.hashes_equal, got.hashes_equal_normalised, got.both) == (0, 1, 1)
     assert "normalised" in compare_repeats.render(got)
     assert json.dumps(ra).count(str(a)) == 0
+
+
+def test_the_neutral_dir_fixture_never_names_the_test(neutral_dir: Path) -> None:
+    """The gated real-stack tests use it: pytest's `tmp_path` would carry words like floor/oracle/hybrid and the run would refuse to start."""
+    assert paths.revealing_words(neutral_dir / "work") == []
