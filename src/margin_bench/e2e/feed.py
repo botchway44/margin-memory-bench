@@ -64,7 +64,7 @@ class Feed:
     files: dict[str, str]
     ingests: tuple[tuple[str, str], ...]
     seed_file: str | None
-    padded: tuple[str, ...] = field(default=())  # "<session id> turn <k>": a user turn that got an empty assistant line
+    padded: tuple[str, ...] = field(default=())  # "<session id> turn <k>": a user turn that got an empty assistant line; "... (empty user line added)": an assistant turn that got an empty user line before it
 
     def write(self, folder: Path) -> None:
         for name, text in self.files.items():
@@ -85,8 +85,9 @@ def _lines(session: Session, padded: list[str]) -> list[Line]:
         if turn.role == "user" and previous == "user":
             out.append(Line("assistant", "", out[-1].timestamp + 500))
             padded.append(f"{session.id} turn {k - 1}")
-        if turn.role == "assistant" and previous == "assistant":
-            raise FeedError(f"session {session.id} turn {k}: an assistant turn with no user turn before it")
+        if turn.role == "assistant" and previous == "assistant":  # a greeting that opens the session (8% of S), or two replies in a row: ingest reads pairs
+            out.append(Line("user", "", stamp - 500))
+            padded.append(f"{session.id} turn {k} (empty user line added)")
         out.append(Line(turn.role, turn.content, stamp, turn.has_answer))
     if out and out[-1].role == "user":
         out.append(Line("assistant", "", out[-1].timestamp + 500))

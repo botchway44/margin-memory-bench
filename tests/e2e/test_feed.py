@@ -14,6 +14,7 @@ import pytest
 
 from margin_bench.e2e import feed
 from margin_bench.e2e.testing import GOLDEN, ORDER, TINY, load_questions
+from margin_bench.retrieval.longmemeval import Question, Session, Turn
 
 CASES = [("tiny", TINY, "q1"), ("tiny", TINY, "q2"), ("tiny", TINY, "q5"), ("order", ORDER, "o1")]
 
@@ -74,3 +75,20 @@ def test_a_date_that_is_not_the_longmemeval_spelling_is_an_error(bad: str) -> No
 def test_the_date_is_read_as_utc() -> None:
     assert feed.parse_date_ms("2024/01/01 (Mon) 09:00") == 1704099600000
     assert feed.parse_date_ms("2024/01/01 (Mon) 09:01") - feed.parse_date_ms("2024/01/01 (Mon) 09:00") == 60_000
+
+
+def _question(turns: list[tuple[str, str]]) -> Question:
+    session = Session("s1", "2024/01/01 (Mon) 09:00", tuple(Turn(role, content, False) for role, content in turns))
+    return Question("qa", "single-session-assistant", "q?", "2024/01/02 (Tue) 09:00", "a", False, frozenset({"s1"}), (session,))
+
+
+def test_an_assistant_turn_with_no_user_turn_before_it_gets_an_empty_user_line_and_is_listed() -> None:
+    """8% of LongMemEval-S sessions open with an assistant greeting (1,942 of 23,867). The feed keeps the text and adds an empty user line half a second before it."""
+    built = feed.mode1(_question([("assistant", "Hello, how can I help?"), ("user", "Hi"), ("assistant", "Sure"), ("assistant", "Anything else?")]))
+    rows = [json.loads(line) for line in built.files["turns.jsonl"].splitlines()]
+    assert [(r["role"], r["content"]) for r in rows] == [
+        ("user", ""), ("assistant", "Hello, how can I help?"), ("user", "Hi"), ("assistant", "Sure"), ("user", ""), ("assistant", "Anything else?"),
+    ]
+    start = feed.parse_date_ms("2024/01/01 (Mon) 09:00")
+    assert rows[0]["timestamp"] == start - 500 and rows[1]["timestamp"] == start  # the real turn keeps its date + k seconds
+    assert built.padded == ("s1 turn 0 (empty user line added)", "s1 turn 3 (empty user line added)")
