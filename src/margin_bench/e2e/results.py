@@ -70,6 +70,7 @@ class Result:
     # S3b, measured from the request dumps (evidence.py has the exact definitions); null = not measured, and the value of every older result file
     evidence_live_at_question: bool | None = None
     evidence_tool: str | None = None
+    feed_names: dict[str, str] = field(default_factory=dict)  # neutral tag, chat and project names the model saw (they carry no question id and no arm name)
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 

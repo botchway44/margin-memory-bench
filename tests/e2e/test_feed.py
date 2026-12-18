@@ -35,12 +35,28 @@ def test_feed_files_equal_the_hand_written_goldens(fixture: str, path: Path, qid
 
 def test_mode1_is_one_chat_and_mode2_one_chat_per_session_in_one_project() -> None:
     q = load_questions(ORDER)["o1"]
+    tag = feed.neutral_tag("o1", "memory")
     one = feed.mode1(q)
-    assert one.question_chat == "o1-m1" and one.ingests == (("o1-m1", "turns.jsonl"),) and one.seed_file is None
+    assert one.question_chat == tag and one.ingests == ((tag, "turns.jsonl"),) and one.seed_file is None and one.names == {"tag": tag, "chat": tag}
     many = feed.mode2(q)
-    assert many.question_chat == "o1-q" and [c for c, _ in many.ingests] == ["o1-s01", "o1-s02", "o1-s03", "o1-s04"] and many.seed_file == "seed.jsonl"
+    assert many.question_chat == f"{tag}-q" and [c for c, _ in many.ingests] == [f"{tag}-s01", f"{tag}-s02", f"{tag}-s03", f"{tag}-s04"] and many.seed_file == "seed.jsonl"
     seeds = [json.loads(line) for line in many.files["seed.jsonl"].splitlines()]
-    assert {s["workspace"] for s in seeds} == {"lme-o1"} and all(s["messages"] == [] for s in seeds)
+    assert {s["workspace"] for s in seeds} == {many.workspace} and many.workspace == "p-" + tag[2:] and all(s["messages"] == [] for s in seeds)
+    assert many.names["workspace"] == many.workspace
+
+
+@pytest.mark.parametrize("mode", [1, 2])
+@pytest.mark.parametrize("arm", ["margin", "hybrid", "floor", "oracle"])
+def test_no_feed_file_path_or_project_name_gives_away_the_question_or_the_arm(mode: int, arm: str) -> None:
+    """The store writes the chat id into the chat's first line ("Set working directory to [file://.../<chat>/work]"); the model reads it."""
+    from margin_bench.e2e import arms as armsmod
+
+    q = load_questions(TINY)["q4_abs"]
+    built = armsmod.feed_for(q, mode if arm in armsmod.MEMORY_ARMS else 1, 65536, arm)
+    seen = [built.question_chat, built.workspace, *built.names.values(), *built.files, *(c for c, _ in built.ingests), *(f for _, f in built.ingests), built.files.get("seed.jsonl", "")]
+    for text in seen:
+        for banned in ("_abs", "abs", "floor", "oracle", "margin", "hybrid", "q4"):
+            assert banned not in text.lower().replace("seed.jsonl", ""), (banned, text)
 
 
 def test_order_is_by_date_and_a_tie_keeps_the_dataset_order() -> None:

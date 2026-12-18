@@ -96,9 +96,9 @@ def _compactions(phase: str, run: CliRun) -> list[dict[str, object]]:
 
 
 def _workspace_flag(ctx: Context, question: Question, built: feedmod.Feed) -> list[str]:
-    """With `--s5` the session chats of Mode 2 live in project `lme-<qid>` (made by `ingest --workspace`); the question chat must land in the same project, or
+    """With `--s5` the session chats of Mode 2 live in the feed's project (`Feed.workspace`, made by `ingest --workspace`); the question chat must land in the same project, or
     `search_chats` (which looks only inside the asking chat's workspace) finds none of them."""
-    return ["--workspace", f"lme-{question.id}"] if ctx.s5 and built.mode == 2 else []
+    return ["--workspace", built.workspace] if ctx.s5 and built.mode == 2 and built.workspace else []
 
 
 def _feed(ctx: Context, question: Question, built: feedmod.Feed, store_url: str, window: int, folder: Path) -> list[CliRun]:
@@ -207,7 +207,7 @@ def _attempt(ctx: Context, question: Question, mode: int, window: int, arm: str,
         abstention=question.abstention, mode=mode, window=window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs,
         answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"), cli_exit_code=asked.exit_code,
         tool_calls=_tool_calls([asked]), compactions=compactions, compaction_failed=failed, feed_events=sum(len(r.events) for r in feed_runs),
-        padded_turns=list(built.padded), prompt_n=get_int(answer_event, "promptN"), predicted_n=get_int(answer_event, "predictedN"),
+        padded_turns=list(built.padded), feed_names=dict(built.names), prompt_n=get_int(answer_event, "promptN"), predicted_n=get_int(answer_event, "predictedN"),
         request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],
         commands=[list(stack.argv)] + [list(r.argv) for r in [*feed_runs, asked]],
         ms={"feed": sum(r.ms for r in feed_runs), "ask": asked.ms}, versions=versions, notes=armsmod.notes_for(question, window, arm),

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from margin_bench.e2e import run
+from margin_bench.e2e import feed, run
 from margin_bench.e2e.procs import LIVE_PORTS
 from margin_bench.e2e.results import Key, ResultStore
 from margin_bench.e2e.testing import TINY, compact_raw, margin_cli, write_script
@@ -78,7 +78,7 @@ def test_one_question_dry_run_gives_the_scripted_answer(cli: Path, tmp_path: Pat
     names = [c[2] for c in commands[1:]]
     assert names == (["ingest", "ask"] if mode == 1 else ["seed", "ingest", "ingest", "ingest", "ask"])
     ask = commands[-1]
-    assert "--no-cwd" in ask and ask[ask.index("--date") + 1] == "2024/03/02 (Sat) 10:00" and ask[ask.index("--conv") + 1] == ("q2-m1" if mode == 1 else "q2-q")
+    assert "--no-cwd" in ask and ask[ask.index("--date") + 1] == "2024/03/02 (Sat) 10:00" and ask[ask.index("--conv") + 1] == (feed.neutral_tag("q2", "memory") if mode == 1 else feed.neutral_tag("q2", "memory") + "-q")
     # background jobs off: the stack got no --model, so the store's model gate is never free
     assert "--model" not in commands[0] and "--summary-url" in commands[0]
     # nothing named a live port, every child is gone

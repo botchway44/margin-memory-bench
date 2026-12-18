@@ -4,15 +4,20 @@ Order: sessions are fed in date order, ties broken by dataset order (a stable so
 Time: each message is stamped `session date + k seconds`, k = its position in the session; dates are read as UTC.
 No date text is ever put in a message in these arms (owner, 2026-12-18): the dates reach the model only as timestamps.
 
-Mode 1: one chat `<qid>-m1`, one `turns.jsonl` for `ingest` (user line, assistant line, ...). A user turn with no assistant turn after it gets an
+Names: every chat and project name is NEUTRAL. The model sees the chat id in the working-directory line the store writes into the chat ("Set working directory to
+[file://.../<chat>/work]"), so a name must carry neither the question id (its `_abs` suffix gives the abstention away) nor the arm: `neutral_tag(qid, group)` is
+`c-<sha1(qid, group)[:8]>`, with the mapping kept in `Feed.names` and written to the result file.
+
+Mode 1: one chat `<tag>`, one `turns.jsonl` for `ingest` (user line, assistant line, ...). A user turn with no assistant turn after it gets an
 empty assistant line (ingest needs pairs); the pad is listed in `Feed.padded` so the trace says so.
-Mode 2: one chat per session, all in ONE project `lme-<qid>` (the `workspace` field of `seed`), chats `<qid>-sNN` (NN = place in the date order, from 01)
-and the question chat `<qid>-q`. The workaround of the plan's 2e: `seed` writes every chat EMPTY with `createdAt` = the session date, then `ingest --conv` fills
+Mode 2: one chat per session, all in ONE project `p-<hash>` (the `workspace` field of `seed`), chats `<tag>-sNN` (NN = place in the date order, from 01)
+and the question chat `<tag>-q`. The workaround of the plan's 2e: `seed` writes every chat EMPTY with `createdAt` = the session date, then `ingest --conv` fills
 each session chat through the app's hooks.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -47,6 +52,11 @@ def in_date_order(sessions: tuple[Session, ...]) -> list[Session]:
     return sorted(sessions, key=lambda s: parse_date_ms(s.date))
 
 
+def neutral_tag(qid: str, group: str) -> str:
+    """`c-` and 8 hex digits of sha1(qid, group): no part of the question id and none of the arm's name."""
+    return "c-" + hashlib.sha1(f"{qid}\0{group}".encode()).hexdigest()[:8]
+
+
 @dataclass(frozen=True)
 class Line:
     role: str
@@ -64,6 +74,8 @@ class Feed:
     files: dict[str, str]
     ingests: tuple[tuple[str, str], ...]
     seed_file: str | None
+    workspace: str = ""  # the project Mode 2 puts its chats in ("" in Mode 1)
+    names: dict[str, str] = field(default_factory=dict)  # the mapping written to the result file: tag, chat, workspace
     padded: tuple[str, ...] = field(default=())  # "<session id> turn <k>": a user turn that got an empty assistant line; "... (empty user line added)": an assistant turn that got an empty user line before it
 
     def write(self, folder: Path) -> None:
@@ -112,35 +124,36 @@ def mode1_lines(question: Question) -> tuple[list[Line], list[str]]:
     return lines, padded
 
 
-def mode1(question: Question) -> Feed:
+def mode1(question: Question, group: str = "memory") -> Feed:
     lines, padded = mode1_lines(question)
-    chat = f"{question.id}-m1"
-    return Feed(1, chat, {"turns.jsonl": _jsonl(_turn_rows(lines))}, ((chat, "turns.jsonl"),), None, tuple(padded))
+    chat = neutral_tag(question.id, group)
+    return Feed(1, chat, {"turns.jsonl": _jsonl(_turn_rows(lines))}, ((chat, "turns.jsonl"),), None, "", {"tag": chat, "chat": chat}, tuple(padded))
 
 
-def mode2(question: Question) -> Feed:
+def mode2(question: Question, group: str = "memory") -> Feed:
     padded: list[str] = []
-    workspace = f"lme-{question.id}"
+    tag = neutral_tag(question.id, group)
+    workspace = "p-" + tag[2:]
     files: dict[str, str] = {}
     ingests: list[tuple[str, str]] = []
     seeds: list[dict[str, object]] = []
     ordered = in_date_order(question.sessions)
     for place, session in enumerate(ordered, start=1):
-        chat = f"{question.id}-s{place:02d}"
-        name = f"{chat}.jsonl"
+        chat = f"{tag}-s{place:02d}"
+        name = f"s{place:02d}.jsonl"
         files[name] = _jsonl(_turn_rows(_lines(session, padded)))
         ingests.append((chat, name))
         seeds.append({"id": chat, "workspace": workspace, "createdAt": parse_date_ms(session.date), "messages": []})
-    question_chat = f"{question.id}-q"
+    question_chat = f"{tag}-q"
     # the question chat is made when the question is asked: after the last session
     seeds.append({"id": question_chat, "workspace": workspace, "createdAt": parse_date_ms(ordered[-1].date) + 1000 if ordered else 0, "messages": []})
     files["seed.jsonl"] = _jsonl(seeds)
-    return Feed(2, question_chat, files, tuple(ingests), "seed.jsonl", tuple(padded))
+    return Feed(2, question_chat, files, tuple(ingests), "seed.jsonl", workspace, {"tag": tag, "chat": question_chat, "workspace": workspace}, tuple(padded))
 
 
-def build(question: Question, mode: int) -> Feed:
+def build(question: Question, mode: int, group: str = "memory") -> Feed:
     if mode == 1:
-        return mode1(question)
+        return mode1(question, group)
     if mode == 2:
-        return mode2(question)
+        return mode2(question, group)
     raise FeedError(f"mode must be 1 or 2, got {mode}")
