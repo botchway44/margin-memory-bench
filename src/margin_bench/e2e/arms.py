@@ -2,6 +2,7 @@
 
     margin        the haystack, fed through margin-cli's own memory path (S1: Mode 1 or Mode 2); searches are the store's FTS5
     hybrid        the same feed and the same store, but the replies of `notebook_search` and `search_chats` are re-ranked by FTS5 + bge-small (RRF) in a proxy (S4, hybrid.py)
+    hybrid-product the same feed again, asked from a copy of the same fed store, but the store itself searches by FTS5 + bge-small (`MARGIN_SEARCH=hybrid`, `--embedding-url`): no proxy (product.py)
     floor         NO memory path: one chat holding only the newest turns that fit in the window, and `--no-search-chats`. Whole user/assistant pairs, newest first,
                   while their estimated tokens stay at or below min(0.6 x W, 0.7 x W - 3000) (ceil(chars / 3.5) per turn, the CLI's own estimate), so `ask` does not
                   compact. The plan says 0.6 x W; at 16K the system text, tools and question (about 2,100 tokens in the scripted stack, 3,000 allowed for the real
@@ -23,8 +24,8 @@ from margin_bench.retrieval.longmemeval import Question
 from . import feed as feedmod
 from .feed import Feed, Line, parse_date_ms
 
-ARMS = ("margin", "hybrid", "floor", "oracle", "paper-oracle")
-MEMORY_ARMS = ("margin", "hybrid")  # fed the whole haystack, in either Mode
+ARMS = ("margin", "hybrid", "hybrid-product", "floor", "oracle", "paper-oracle")
+MEMORY_ARMS = ("margin", "hybrid", "hybrid-product")  # fed the whole haystack, in either Mode
 REFERENCE_ARMS = ("floor", "oracle", "paper-oracle")
 FLOOR_SHARE_TENTHS = 6  # 0.6 x W, the plan's rule
 FOLD_SHARE_TENTHS = 7  # margin-cli folds a request above 0.7 x W
@@ -85,15 +86,15 @@ def _jsonl(rows: list[dict[str, object]]) -> str:
 
 
 def floor_feed(question: Question, window: int, overhead: int = FLOOR_OVERHEAD_TOKENS) -> Feed:
-    chat = f"{question.id}-floor"
+    chat = feedmod.neutral_tag(question.id, "floor")
     kept = floor_pairs(question, window, overhead)
     padded = tuple(feedmod.mode1_lines(question)[1])
     if not kept:
         # nothing fits: the question is asked in an empty chat (seeded, because `ingest` of an empty file would make no chat)
-        seed = {"id": chat, "workspace": f"lme-{question.id}", "createdAt": parse_date_ms(feedmod.in_date_order(question.sessions)[-1].date) if question.sessions else 0, "messages": []}
-        return Feed(1, chat, {"seed.jsonl": _jsonl([seed])}, (), "seed.jsonl", padded)
+        seed = {"id": chat, "workspace": "p-" + chat[2:], "createdAt": parse_date_ms(feedmod.in_date_order(question.sessions)[-1].date) if question.sessions else 0, "messages": []}
+        return Feed(1, chat, {"seed.jsonl": _jsonl([seed])}, (), "seed.jsonl", "", {"tag": chat, "chat": chat}, padded)
     rows: list[dict[str, object]] = [{"role": line.role, "content": line.content, "timestamp": line.timestamp} for pair in kept for line in pair]
-    return Feed(1, chat, {"turns.jsonl": _jsonl(rows)}, ((chat, "turns.jsonl"),), None, padded)
+    return Feed(1, chat, {"turns.jsonl": _jsonl(rows)}, ((chat, "turns.jsonl"),), None, "", {"tag": chat, "chat": chat}, padded)
 
 
 def notes_for(question: Question, window: int, arm: str) -> list[str]:
@@ -131,7 +132,7 @@ def feed_for(question: Question, mode: int, window: int, arm: str) -> Feed:
     if arm == "floor":
         return floor_feed(question, window)
     if arm == "oracle":
-        return feedmod.mode1(oracle_question(question))
+        return feedmod.mode1(oracle_question(question), "oracle")
     raise ArmError(f"arm {arm} is not fed through margin-cli")
 
 

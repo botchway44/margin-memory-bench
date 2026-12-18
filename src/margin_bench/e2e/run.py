@@ -1,7 +1,7 @@
 """`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
 
     python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
-        --arm margin|hybrid|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
 
 `--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
 """
@@ -20,15 +20,19 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import paper
+from . import memcheck, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
-from .jsonx import as_list, as_str, parse_object
+from .jsonx import as_list, as_str, get_str, parse_object
+from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
+from .product import ARM as PRODUCT_ARM
+from .product import SEARCH_ENV
 from .results import Key, ResultStore
-from .runner import Context, cli_commit, run_question
-from .servers import Servers, ServerSpec, sha256_cached, start_servers
+from .runner import Context, cli_commit
+from .sampler import Sampler
+from .servers import ServerSpec
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -46,9 +50,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--script", type=Path, help="the scripted model's script (fake servers)")
     p.add_argument("--qwen", type=Path, help="the chat model file (real servers; default: the owner's run.sh path)")
     p.add_argument("--summary-model", type=Path, help="the summary model file (real servers)")
+    p.add_argument("--summary-ngl", type=int, default=99, help="GPU layers of the summary model (99 = all, the default; 0 = run it on the CPU)")
+    p.add_argument("--skip-memcheck", action="store_true", help="start the real servers even when the memory pre-flight refuses")
+    p.add_argument("--memory-margin-gb", type=float, default=memcheck.DEFAULT_MARGIN_GB, help="room kept free on top of the model file sizes (default 4)")
+    p.add_argument("--swap-limit-percent", type=int, default=memcheck.DEFAULT_SWAP_PERCENT, help="refuse when swap used is above this share of swap total (default 80)")
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
+    p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
+    p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question order; repeat 2 of a run uses reverse (recorded in run.json)")
+    p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
@@ -75,8 +86,13 @@ def subset_ids(path: Path) -> list[str]:
 
 
 def _terminate(_signum: int, _frame: FrameType | None) -> None:
-    """SIGTERM ends the run like Ctrl-C does, so the `with ProcessManager` block stops every child by PID on the way out."""
+    """SIGTERM and SIGHUP (a closed terminal) end the run like Ctrl-C does, so the `with ProcessManager` block stops every child by PID on the way out."""
     raise KeyboardInterrupt
+
+
+def install_signal_handlers() -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, _terminate)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -90,38 +106,58 @@ def main(argv: Sequence[str] | None = None) -> int:
     background = args.background_jobs == "on"
     ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
     questions = selected(load(args.questions), ids)
+    if args.order == "reverse":
+        questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
-    todo = [t for t in plan if not store.done(Key(t[0].id, t[1], t[2], t[3], background))]
-    print(f"{len(plan)} runs, {len(plan) - len(todo)} finished, {len(todo)} to do", flush=True)
+    keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
+    gone: set[str] = set() if args.retry_failed else {get_str(record, "qid") for _, record in store.failed_records()}  # dropped from ALL arms
+    dropped = [t for t in plan if t[0].id in gone and not store.done(keys[t])]
+    todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
+    print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
-    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p))
+    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl)
+    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck)
+    if args.background_jobs == "on":
+        raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
+    cache = args.work / "sha256-cache.json"
+    inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
     if spec.kind == "real":
-        models.update({"qwen_sha256": sha256_cached(spec.qwen, args.work / "sha256-cache.json"), "summary_sha256": sha256_cached(spec.summary_model, args.work / "sha256-cache.json")})
-    elif args.script:
+        models.update({"qwen_sha256": provenance.model_shas(spec.qwen, cache), "summary_sha256": provenance.model_shas(spec.summary_model, cache)})
+        inputs["llama_server"] = provenance.llama_server_info()
+    else:
+        inputs["llama_server"] = {"path": "fake", "version": "fake"}
+    if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, **inputs}
     digest = store.check_config(config)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
-    versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, "python": sys.version.split()[0],
+    versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    signal.signal(signal.SIGTERM, _terminate)
+    install_signal_handlers()
     with ProcessManager(args.work / "logs" / run_id) as procs:
-        embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo else None  # one CPU embedding server for the whole run
+        wants_embedding = ("hybrid" in arms or PRODUCT_ARM in arms) and todo and args.phase != "feed"
+        embedding: Embedding | None = start_embedding(procs, args.work) if wants_embedding else None  # one CPU embedding server for the ask phases
+        if embedding is not None and PRODUCT_ARM in arms:
+            store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
+                                                  "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
-        servers: dict[int, Servers] = {}
-        for q, m, w, a in todo:
-            if w not in servers:  # one chat server per window, started once and kept for the run
-                servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
-            result = paper.run_question(ctx, q, w, servers[w]) if a == "paper-oracle" else run_question(ctx, q, m, w, a, servers[w])
-            print(f"{q.id} mode {m} window {w} {a}: exit {result.exit}, {len(result.compactions)} compaction(s), answer {result.answer[:60]!r}", flush=True)
+        sampler, state = Sampler(store), RunState(dropped=gone)
+        for window in args.window:
+            log_dir = args.work / "logs" / run_id / f"servers-{window}"
+            if args.phase in ("feed", "both"):
+                run_feed_phase(ctx, spec, window, todo, state, mem, log_dir)
+            if args.phase in ("ask", "both"):
+                run_ask_phase(ctx, spec, window, todo, state, mem, sampler, log_dir)
+    if state.waiting:
+        print(f"{state.waiting} run(s) wait for their feed: run --phase feed first", flush=True)
     return 0
 
 

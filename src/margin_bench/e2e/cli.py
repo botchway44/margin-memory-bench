@@ -80,6 +80,8 @@ class MarginCli:
     def run(self, command: str, args: Sequence[str], timeout: float | None = None) -> CliRun:
         argv = [self.node, str(self.bin), command, *args]
         started = time.monotonic()
+        err_path = self.procs.log_dir / f"cli-{command}.err.log"
+        seen = err_path.stat().st_size if err_path.is_file() else 0  # the log is shared by every run of this command: this run's stderr is what is written after `seen`
         child = self.procs.spawn_piped(f"cli-{command}", argv, env=self._environment(), cwd=self.cwd)
         out = child.process.stdout
         assert out is not None
@@ -95,8 +97,7 @@ class MarginCli:
         code = child.process.returncode
         self.procs.stop(child)  # reaps and sweeps the group
         events = parse_events(b"".join(chunks).decode("utf-8", errors="replace"))
-        err_path = self.procs.log_dir / f"cli-{command}.err.log"
-        stderr = err_path.read_text(encoding="utf-8", errors="replace")[-4000:] if err_path.is_file() else ""
+        stderr = err_path.read_bytes()[seen:].decode("utf-8", errors="replace")[-4000:] if err_path.is_file() else ""
         return CliRun(command, tuple(argv), code, tuple(events), stderr, int((time.monotonic() - started) * 1000))
 
     def start_stack(self, summary_url: str, model_url: str | None, repo: Path | None = None, extra: Sequence[str] = ()) -> StackHandle:

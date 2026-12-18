@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from margin_bench.e2e import judge_run
+from margin_bench.e2e import judge_run, provenance
 from margin_bench.e2e.judge.client import ChatJudge
 from margin_bench.e2e.judge_fake import ScriptedJudge
 from margin_bench.e2e.procs import LIVE_PORTS
@@ -21,13 +21,13 @@ QUESTIONS = load_questions(TINY)
 #   q4_abs: "I don't have any information about that."                                   -> abstention phrase: pre-check yes
 #   q5 gold "The tile museum" ("tile museum"): the answer names no museum                 -> undecided, scripted "No, it is wrong"           -> model, False
 ITEMS = [
-    ("bg-off/mode1/4096/margin/q1.r1.json", "q1", "You have a Business Administration degree.", ("precheck", True)),
+    ("bg-off/mode1/4096/margin/q1.r1.json", "q1", "You have a Business Administration degree.", ("model", True)),
     ("bg-off/mode1/4096/margin/q2.r1.json", "q2", "Somewhere in Portugal, I think.", ("model", False)),
     ("bg-off/mode2/4096/margin/q3.r1.json", "q3", "Faro, then Porto, and a third place.", ("model", True)),
-    ("bg-off/mode2/4096/margin/q4_abs.r1.json", "q4_abs", "I don't have any information about that.", ("precheck", True)),
+    ("bg-off/mode2/4096/margin/q4_abs.r1.json", "q4_abs", "I don't have any information about that.", ("model", True)),
     ("bg-off/mode1/4096/floor/q5.r1.json", "q5", "It was a ceramics gallery.", ("model", False)),
 ]
-REPLIES = {"Somewhere in Portugal, I think.": "no", "Faro, then Porto, and a third place.": "Yes", "It was a ceramics gallery.": "No, it is wrong"}
+REPLIES = {"You have a Business Administration degree.": "yes", "I don't have any information about that.": "Yes", "Somewhere in Portugal, I think.": "no", "Faro, then Porto, and a third place.": "Yes", "It was a ceramics gallery.": "No, it is wrong"}
 
 
 def make_work(work: Path) -> Path:
@@ -43,7 +43,9 @@ def judged(work: Path) -> dict[str, bytes]:
 
 
 def run(work: Path, url: str, *extra: str) -> int:
-    return judge_run.main(["--work", str(work), "--judge-url", url, "--questions", str(TINY), *extra])
+    model = work.parent / "judge.gguf"
+    model.write_bytes(b"GGUF")
+    return judge_run.main(["--work", str(work), "--judge-url", url, "--questions", str(TINY), "--judge-model", str(model), *extra])
 
 
 def test_batch_verdicts_equal_the_hand_checked_labels_and_the_counts_are_printed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -55,22 +57,27 @@ def test_batch_verdicts_equal_the_hand_checked_labels_and_the_counts_are_printed
     assert sorted(got) == sorted(rel for rel, *_ in ITEMS)  # judged/ mirrors results/
     for rel, qid, _, (path, official) in ITEMS:
         assert (got[rel]["question_id"], got[rel]["path"], got[rel]["official"]) == (qid, path, official), rel
-    assert len(sent) == 3  # the two pre-checked answers never reach the model
+    assert len(sent) == 5  # the model labels every answer, pre-checked or not
     # the judge sees one user message with the question, the gold answer and the response: no tools, no history, nothing of Margin
     assert all(set(b) >= {"messages", "temperature", "seed"} and "tools" not in b for b in sent)
     assert all(isinstance(b["messages"], list) and len(b["messages"]) == 1 for b in sent)
     out = capsys.readouterr().out
-    assert "5 verdict(s) written, 0 result file(s) still without one" in out and "decided by: model 3, precheck 2" in out
-    assert "  knowledge-update: model 1" in out and "  single-session-user: precheck 2" in out  # q1 and q4_abs are single-session-user (and the abstention is typed by its id)
+    assert "5 verdict(s) written, 0 result file(s) still without one" in out and "decided by: model 5" in out
+    assert "  knowledge-update: model 1" in out and "  single-session-user: model 2" in out  # q1 and q4_abs are single-session-user (and the abstention is typed by its id)
 
 
-def test_audit_precheck_asks_the_model_on_pre_checked_answers_too(tmp_path: Path) -> None:
+def test_an_unusable_reply_is_a_written_error_verdict_that_does_not_stop_the_batch_or_jam_the_resume(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     work = make_work(tmp_path / "work")
-    with ScriptedJudge({**REPLIES, "You have a Business Administration degree.": "no"}) as server:
-        assert run(work, server.url, "--audit-precheck") == 0
-        assert len(server.requests) == 5
-    verdict = json.loads(judged(work)["bg-off/mode1/4096/margin/q1.r1.json"])
-    assert verdict["path"] == "precheck" and verdict["official"] is True and verdict["audit_reply"] == "no"
+    with ScriptedJudge({**REPLIES, "Somewhere in Portugal, I think.": "perhaps"}) as server:
+        assert run(work, server.url) == 0
+        assert len(server.requests) == 5  # q2 got an unusable reply; the other four were still judged
+    bad = json.loads(judged(work)["bg-off/mode1/4096/margin/q2.r1.json"])
+    assert bad["path"] == "error" and bad["error"]
+    assert "error 1" in capsys.readouterr().out
+    with ScriptedJudge(REPLIES) as server:
+        assert run(work, server.url) == 0 and server.requests == []  # a resume does not ask it again ...
+        assert run(work, server.url, "--retry-errors") == 0 and len(server.requests) == 1  # ... unless asked to
+    assert json.loads(judged(work)["bg-off/mode1/4096/margin/q2.r1.json"])["path"] == "model"
 
 
 class Killed(BaseException):
@@ -97,15 +104,15 @@ def test_a_killed_batch_resumes_and_ends_with_the_same_files_without_asking_twic
     questions = dict(QUESTIONS)
     with ScriptedJudge(REPLIES) as server:
         with pytest.raises(Killed):
-            judge_run.judge_pending(work, DiesAfter(server.url, 1), questions, audit=False)
-        # sorted order: floor/q5 (model, asked), mode1/q1 (precheck), mode1/q2 (model: killed here)
-        assert sorted(judged(work)) == ["bg-off/mode1/4096/floor/q5.r1.json", "bg-off/mode1/4096/margin/q1.r1.json"]
+            judge_run.judge_pending(work, DiesAfter(server.url, 1), questions, provenance.model_shas(tmp_path / "judge.gguf", tmp_path / "c.json"))
+        # sorted order: floor/q5 (asked), mode1/q1 (asked: killed here)
+        assert sorted(judged(work)) == ["bg-off/mode1/4096/floor/q5.r1.json"]
         before = judged(work)
         (work / "judged" / "bg-off" / "mode2" / "4096" / "margin").mkdir(parents=True)
         (work / "judged" / "bg-off" / "mode2" / "4096" / "margin" / ".q3.r1.json.99.tmp").write_text("{", encoding="utf-8")  # the leftover of a write the kill cut off
         server.requests.clear()
         assert run(work, server.url) == 0
-        assert len(server.requests) == 2  # q2 and q3 only: q5 was finished before the kill
+        assert len(server.requests) == 4  # q1 to q4: q5 was finished before the kill
     after = judged(work)
     assert after == judged(whole) and all(after[rel] == data for rel, data in before.items())  # same files, finished ones untouched
     assert run(work, "http://127.0.0.1:1") == 0  # nothing pending: no server is needed

@@ -2,8 +2,8 @@
 {"role": "assistant", "content": "Early reply.", "timestamp": 1704099601000}
 {"role": "user", "content": "Tie A question.", "timestamp": 1704445200000}
 {"role": "assistant", "content": "", "timestamp": 1704445200500}
-{"role": "user", "content": "Tie B question.", "timestamp": 1704445200000}
-{"role": "assistant", "content": "Tie B reply.", "timestamp": 1704445201000}
+{"role": "user", "content": "Tie B question.", "timestamp": 1704445201500}
+{"role": "assistant", "content": "Tie B reply.", "timestamp": 1704445202500}
 {"role": "user", "content": "Late one.", "timestamp": 1706778000000}
 {"role": "assistant", "content": "Late reply.", "timestamp": 1706778001000}
 {"role": "user", "content": "Late follow-up.", "timestamp": 1706778002000}

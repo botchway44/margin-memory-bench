@@ -21,6 +21,7 @@ from margin_bench.retrieval.models import MODELS
 from .dense import CachedDense, Dense, DenseIndex
 from .jsonx import get_str
 from .procs import ProcessManager, pick_port, refuse_live_port, wait_http
+from .provenance import llama_server_info
 from .proxy import Proxy
 from .rerank import HybridRewriter
 from .servers import sha256_cached
@@ -36,6 +37,9 @@ class Embedding:
     model: str
     sha256: str
     pid: int | None  # the llama-server process (None for a test's fake)
+    url: str = ""  # its base URL: the hybrid-product arm hands it to the store as `--embedding-url`
+    file: str = ""  # the model file's name (provenance)
+    server_version: str = ""  # what `llama-server --version` printed
 
 
 def embedding_argv(model_file: Path, port: int, threads: int = 4) -> list[str]:
@@ -56,7 +60,8 @@ def start_embedding(procs: ProcessManager, work: Path, binary: str = "llama-serv
     wait_http(f"http://127.0.0.1:{port}/health", 180, child.alive)
     cache = VectorCache(work / "vectors.sqlite")
     dense = CachedDense(Embedder(Client(f"http://127.0.0.1:{port}"), spec, cache))
-    return Embedding(dense, spec.key, sha256_cached(model_file, work / "sha256-cache.json"), child.pid)
+    return Embedding(dense, spec.key, sha256_cached(model_file, work / "sha256-cache.json"), child.pid, f"http://127.0.0.1:{port}", model_file.name,
+                     llama_server_info()["version"])
 
 
 def port_of(url: str) -> int:

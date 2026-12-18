@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .analysis import comparisons, outcomes, power, tables, tables_cost
+from .analysis.stats import MIN_GAP
 from .jsonx import as_list, as_str, parse_object
 
 HERE = Path(__file__).resolve().parent
@@ -24,21 +25,33 @@ def read_ids(path: Path) -> frozenset[str]:
     return frozenset(as_str(i, f"{path}: an id") for i in as_list(parse_object(path.read_text(encoding="utf-8"), str(path)).get("ids"), f"{path}: ids"))
 
 
-def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None, oracle_window: int) -> dict[str, str]:
-    """Every output file as name -> markdown."""
+def render_failures(found: outcomes.Outcomes, kept: int, why: dict[str, list[str]]) -> str:
+    lines = ["## Questions left out", "", f"Every headline table uses the {kept} question(s) that have a judged answer in every arm. Left out: {len(why)}.", ""]
+    lines += [f"- `{qid}`: " + "; ".join(reasons) for qid, reasons in why.items()] or ["None."]
+    dropped = sum(len(v) for v in found.failed.values())
+    lines += ["", f"{dropped} run(s) failed twice and were dropped (records in `failed/`); {sum(len(v) for v in found.unjudged.values())} result file(s) have no verdict yet; {sum(len(v) for v in found.judge_errors.values())} judge reply(ies) were unusable.", ""]
+    return "\n".join(lines)
+
+
+def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None, oracle_window: int, min_gap: int = MIN_GAP) -> dict[str, str]:
+    """Every output file as name -> markdown. The headline tables use ONE common question set (the questions present and judged in every cell); `failures.md` lists the rest."""
+    common, why = found.common()
+    full = found
+    found = found.restricted()
     n = max((len(v) for k, v in found.cells.items() if k[0] == "floor"), default=36)
     files = {
         "comparisons.md": comparisons.render(comparisons.evaluate(found, {"hybrid-disagree": secondary})),
         "power.md": power.render(n or 36),
         "T1.md": tables.t1(found),
-        "T2.md": tables.t2(found, oracle_window),
+        "T2.md": tables.t2(found, oracle_window, min_gap),
         "T3.md": tables.t3(found, oracle_window),
-        "T4.md": tables.t4(found, oracle_window),
+        "T4.md": tables.t4(found, oracle_window, min_gap),
         "T5.md": tables_cost.t5(found),
         "T6.md": tables_cost.t6(found),
         "T7.md": tables_cost.t7(found, hand),
+        "failures.md": render_failures(full, len(common), why),
     }
-    files["report.md"] = "\n".join(["# LongMemEval end to end: tables", "", *(files[name] for name in ("comparisons.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "power.md"))])
+    files["report.md"] = "\n".join(["# LongMemEval end to end: tables", "", *(files[name] for name in ("comparisons.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "failures.md", "power.md"))])
     return files
 
 
@@ -50,10 +63,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--hand-labels", type=Path)
     p.add_argument("--label", choices=("official", "strict"), default="official")
     p.add_argument("--background-jobs", choices=("on", "off"), default="off")
+    p.add_argument("--min-gap", type=int, default=MIN_GAP, help="smallest oracle - floor gap (questions) for which a recovery is printed (default 5)")
     p.add_argument("--oracle-window", type=int, default=outcomes.ORACLE_WINDOW)
     args = p.parse_args(argv)
     found = outcomes.load(args.work, args.label, args.background_jobs)
-    files = build(found, read_ids(args.secondary), args.hand_labels, args.oracle_window)
+    files = build(found, read_ids(args.secondary), args.hand_labels, args.oracle_window, args.min_gap)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
         (args.out / name).write_text(text, encoding="utf-8")

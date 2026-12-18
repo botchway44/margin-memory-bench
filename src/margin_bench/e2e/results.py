@@ -70,6 +70,11 @@ class Result:
     # S3b, measured from the request dumps (evidence.py has the exact definitions); null = not measured, and the value of every older result file
     evidence_live_at_question: bool | None = None
     evidence_tool: str | None = None
+    settings_ignored: list[dict[str, object]] = field(default_factory=list)  # the CLI's `setting_ignored` events: they show whether temperature and seed were applied
+    feed_names: dict[str, str] = field(default_factory=dict)  # neutral tag, chat and project names the model saw (they carry no question id and no arm name)
+    snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)
+    fed_store_sha256: str = ""  # hash of the fed folder itself, after the feed
+    retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 
 def config_hash(config: dict[str, object]) -> str:
@@ -100,15 +105,49 @@ class ResultStore:
             atomic_write(path, json.dumps({"config_hash": digest, "config": config}, indent=1, sort_keys=True))
         return digest
 
+    def update_run(self, where: list[str], value: object) -> None:
+        """Set `run.json[where[0]][where[1]]... = value` (the run-level notes the sampler writes: memory per window), atomically; the config hash is untouched."""
+        path = self.work / "run.json"
+        document: dict[str, object] = parse_object(path.read_text(encoding="utf-8"), str(path)) if path.is_file() else {}
+        node = document
+        for name in where[:-1]:
+            child = node.get(name)
+            if not isinstance(child, dict):
+                child = {}
+                node[name] = child
+            node = child
+        node[where[-1]] = value
+        atomic_write(path, json.dumps(document, indent=1, sort_keys=True))
+
     def path(self, key: Key) -> Path:
         return self.work / key.relative()
 
     def done(self, key: Key) -> bool:
         return self.path(key).is_file()
 
+    def failed_path(self, key: Key) -> Path:
+        return self.work / "failed" / key.relative().relative_to("results")
+
+    def dropped(self, key: Key) -> bool:
+        """The question failed on every attempt (a record in `failed/`, no result file). A resume skips it; `--retry-failed` runs it again."""
+        return self.failed_path(key).is_file() and not self.done(key)
+
+    def write_failed(self, key: Key, record: dict[str, object]) -> Path:
+        path = self.failed_path(key)
+        atomic_write(path, json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+        return path
+
+    def clear_failed(self, key: Key) -> None:
+        self.failed_path(key).unlink(missing_ok=True)
+
+    def failed_records(self) -> list[tuple[Path, dict[str, object]]]:
+        base = self.work / "failed"
+        return [(p.relative_to(base), as_dict(json.loads(p.read_text(encoding="utf-8")), str(p))) for p in sorted(base.rglob("*.json"))] if base.is_dir() else []
+
     def write(self, key: Key, result: Result) -> Path:
         path = self.path(key)
         atomic_write(path, json.dumps(asdict(result), indent=1, ensure_ascii=False) + "\n")
+        self.clear_failed(key)
         return path
 
     def read(self, key: Key) -> dict[str, object]:
