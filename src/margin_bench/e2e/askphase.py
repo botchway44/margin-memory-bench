@@ -27,7 +27,7 @@ from .redact import portable_argv
 from .results import SCHEMA, Key, Result
 from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
 from .servers import Servers
-from .storehash import dir_sha256
+from .storehash import content_sha256
 
 SETTINGS = {"temperature": 0, "customJson": json.dumps({"seed": TEMPERATURE_SEED})}
 
@@ -54,7 +54,7 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, ctx.cli.env, ctx.cli.timeout)
     run_start = datetime.now(UTC).isoformat(timespec="seconds")
     snap = _snapshot(ctx, cli, ctx.work / "stores" / job.ident, copy)
-    snapshot_sha = dir_sha256(copy)
+    snapshot_sha = content_sha256(copy)  # rows, not bytes: a checkpoint can change the file without changing the store
     stack = cli.start_stack(servers.summary_url, None, ctx.repo, extra=["--data-dir", str(copy)])
     retrieval: dict[str, object] = {"active": "fts5"}
     dump = scratch / dump_name

@@ -10,8 +10,8 @@ from margin_bench.e2e import askphase
 from margin_bench.e2e import run as runmod
 from margin_bench.e2e.hybrid import Embedding
 
-from .fakecli_helpers import cli_log, drive, question, result, write_questions
 from .fake_store import FakeDense
+from .fakecli_helpers import cli_log, drive, question, result, write_questions
 from .test_phases import StubHybrid
 
 
@@ -25,4 +25,4 @@ def test_the_arms_of_one_feed_snapshot_to_the_same_path_and_send_identical_reque
     work = tmp_path / "work"
     a, b = result(work, "qa", arm="margin"), result(work, "qa", arm="hybrid")
     assert a["request_hashes"] and a["request_hashes"] == b["request_hashes"]
-    assert [c for c in cli_log(tmp_path) if c["command"] == "ask"][0]["cwd"] == [c for c in cli_log(tmp_path) if c["command"] == "ask"][1]["cwd"]
+    assert next(c for c in cli_log(tmp_path) if c["command"] == "ask")["cwd"] == [c for c in cli_log(tmp_path) if c["command"] == "ask"][1]["cwd"]
