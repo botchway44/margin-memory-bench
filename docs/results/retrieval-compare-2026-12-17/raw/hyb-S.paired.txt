@@ -1,0 +1,3 @@
+base: R0 FTS5 (user turns, as the paper indexes); k=8; 419 questions; mean difference [95% CI] and wins/losses
+R2 hybrid (FTS5 + dense bge-small, RRF)                       any  +1.9 [ +0.7, +3.3] 8/0 | all  +6.2 [ +3.8, +8.6] 27/1 | ndcg  +3.7 [ +2.3, +5.1] 72/22
+R2 hybrid (plain BM25 + dense bge-small, RRF)                 any  +0.2 [ -1.7, +2.1] 10/9 | all  +0.0 [ -3.3, +3.3] 25/25 | ndcg  -1.2 [ -3.4, +1.0] 53/78

@@ -1,0 +1,41 @@
+== R0 FTS5 (user turns, as the paper indexes)
+scored 419 of 500; left out like the paper: 30 abstention, 51 with no evidence on a user turn
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  0.972/0.819/0.855  0.986/0.847/0.862
+multi-session               121  0.959/0.570/0.718  0.967/0.694/0.743
+single-session-assistant      5  1.000/1.000/1.000  1.000/1.000/1.000
+single-session-preference    30  0.633/0.633/0.521  0.700/0.700/0.545
+single-session-user          64  0.953/0.953/0.936  0.969/0.969/0.942
+temporal-reasoning          127  0.827/0.669/0.705  0.890/0.787/0.737
+ALL scored                  419  0.897/0.711/0.760  0.928/0.795/0.781
+ALL scored, by k:  k=1: 0.718/0.172/0.718   k=3: 0.866/0.623/0.735   k=5: 0.897/0.711/0.760   k=8: 0.926/0.776/0.778   k=10: 0.928/0.795/0.781   k=30: 0.945/0.852/0.791   k=50: 0.952/0.874/0.794
+(each cell is recall_any / recall_all / ndcg_any; k=8 is what Margin returns)
+query time p50 43.11 ms
+
+== R2 hybrid (FTS5 + dense bge-small, RRF)
+scored 419 of 500; left out like the paper: 30 abstention, 51 with no evidence on a user turn
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  1.000/0.931/0.900  1.000/0.972/0.907
+multi-session               121  0.942/0.612/0.741  0.975/0.777/0.783
+single-session-assistant      5  1.000/1.000/1.000  1.000/1.000/1.000
+single-session-preference    30  0.667/0.667/0.604  0.767/0.767/0.638
+single-session-user          64  0.953/0.953/0.926  0.969/0.969/0.931
+temporal-reasoning          127  0.858/0.693/0.720  0.906/0.827/0.754
+ALL scored                  419  0.909/0.752/0.784  0.943/0.857/0.810
+ALL scored, by k:  k=1: 0.714/0.181/0.714   k=3: 0.874/0.659/0.753   k=5: 0.909/0.752/0.784   k=8: 0.936/0.823/0.804   k=10: 0.943/0.857/0.810   k=30: 0.974/0.945/0.824   k=50: 0.983/0.962/0.827
+(each cell is recall_any / recall_all / ndcg_any; k=8 is what Margin returns)
+query time p50 69.53 ms
+
+== R2 hybrid (plain BM25 + dense bge-small, RRF)
+scored 419 of 500; left out like the paper: 30 abstention, 51 with no evidence on a user turn
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  0.986/0.917/0.880  1.000/0.986/0.894
+multi-session               121  0.876/0.512/0.655  0.942/0.620/0.693
+single-session-assistant      5  1.000/1.000/0.900  1.000/1.000/0.900
+single-session-preference    30  0.500/0.500/0.434  0.600/0.600/0.471
+single-session-user          64  0.859/0.859/0.812  0.969/0.969/0.852
+temporal-reasoning          127  0.811/0.630/0.666  0.835/0.732/0.689
+ALL scored                  419  0.847/0.675/0.708  0.900/0.773/0.737
+ALL scored, by k:  k=1: 0.625/0.153/0.625   k=3: 0.800/0.592/0.679   k=5: 0.847/0.675/0.708   k=8: 0.885/0.745/0.731   k=10: 0.900/0.773/0.737   k=30: 0.979/0.924/0.767   k=50: 0.988/0.959/0.771
+(each cell is recall_any / recall_all / ndcg_any; k=8 is what Margin returns)
+query time p50 27.23 ms

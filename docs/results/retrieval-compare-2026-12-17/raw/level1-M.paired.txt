@@ -1,0 +1,4 @@
+base: R0 FTS5 (user turns, as the paper indexes); k=8; 419 questions; mean difference [95% CI] and wins/losses
+official flat-bm25 (reproduced)                               any -12.6 [-16.2, -9.1] 5/58 | all -12.6 [-17.2, -8.1] 26/79 | ndcg -14.2 [-17.4,-11.0] 53/179
+R1 dense (bge-small)                                          any  -1.2 [ -4.1, +1.7] 16/21 | all  +1.0 [ -3.1, +5.3] 44/40 | ndcg  -3.9 [ -6.9, -0.9] 87/142
+R2 hybrid (FTS5 + dense bge-small, RRF)                       any  +1.0 [ -1.2, +3.1] 13/9 | all  +4.8 [ +1.7, +8.1] 35/15 | ndcg  +2.6 [ +0.4, +4.7] 97/72

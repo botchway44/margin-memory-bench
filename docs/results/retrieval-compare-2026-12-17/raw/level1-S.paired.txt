@@ -1,0 +1,7 @@
+base: R0 FTS5 (user turns, as the paper indexes); k=8; 419 questions; mean difference [95% CI] and wins/losses
+R0 FTS5 (user and assistant, as Margin stores a page)         any  +0.7 [ -1.0, +2.4] 8/5 | all  -7.2 [-10.5, -3.8] 12/42 | ndcg  -4.1 [ -6.1, -2.1] 38/89
+official flat-bm25 (reproduced)                               any  -5.0 [ -7.6, -2.6] 5/26 | all  -9.8 [-13.8, -6.0] 17/58 | ndcg -10.9 [-13.8, -8.1] 31/146
+R1 dense (bge-small)                                          any  +1.4 [ -0.7, +3.6] 13/7 | all  +5.7 [ +2.4, +9.1] 38/14 | ndcg  +2.9 [ +0.5, +5.3] 78/59
+R1 dense (nomic)                                              any  +2.4 [ +0.7, +4.3] 13/3 | all  +5.7 [ +2.6, +9.1] 38/14 | ndcg  +3.7 [ +1.5, +5.9] 79/48
+R2 hybrid (FTS5 + dense bge-small, RRF)                       any  +1.9 [ +0.7, +3.3] 8/0 | all  +6.2 [ +3.8, +8.6] 27/1 | ndcg  +3.7 [ +2.3, +5.2] 72/22
+R2 hybrid (FTS5 + dense nomic, RRF)                           any  +1.7 [ +0.5, +2.9] 7/0 | all  +4.8 [ +2.4, +7.4] 24/4 | ndcg  +3.9 [ +2.5, +5.4] 65/21
