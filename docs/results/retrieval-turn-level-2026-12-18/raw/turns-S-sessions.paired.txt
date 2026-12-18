@@ -1,0 +1,6 @@
+base: R0 FTS5 (user turns, as the paper indexes); k=8; 419 questions; mean difference [95% CI] and wins/losses
+pages FTS5 (user and assistant columns) [sessions]            any  +0.5 [ -0.7, +1.7] 4/2 | all  -2.9 [ -5.5, -0.2] 10/22 | ndcg  -1.9 [ -3.4, -0.4] 36/66
+pages FTS5 (user column only) [sessions]                      any  -0.2 [ -1.4, +0.7] 2/3 | all  -0.7 [ -2.6, +1.2] 7/10 | ndcg  -0.7 [ -1.8, +0.5] 35/54
+pages dense (bge-small, user part) [sessions]                 any  +1.4 [ -0.7, +3.6] 13/7 | all  +5.7 [ +2.4, +9.1] 38/14 | ndcg  +2.9 [ +0.5, +5.3] 78/59
+pages hybrid (RRF depth 50; pages FTS5 (user and assistant c  any  +2.1 [ +0.7, +3.8] 10/1 | all  +6.9 [ +4.3, +9.8] 33/4 | ndcg  +4.4 [ +2.6, +6.2] 77/34
+pages hybrid (RRF depth 8; pages FTS5 (user and assistant co  any  +1.7 [ +0.0, +3.6] 11/4 | all  +5.0 [ +2.4, +7.6] 28/7 | ndcg  +3.8 [ +1.9, +5.7] 78/40

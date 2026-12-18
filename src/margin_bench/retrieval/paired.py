@@ -1,6 +1,7 @@
 """Paired comparison of retrieval arms from the per-question score files that `evaluate.py --dump` writes (C-434). Not part of pytest.
 
     uv run python -m margin_bench.retrieval.paired ../docs/evals/retrieval-compare-2026-12-17/raw/level1-S.scores.jsonl.gz --base "R0 FTS5"
+    ... turns.scores.jsonl --merge level1-S.scores.jsonl.gz --base "R0 FTS5" --only "[sessions]"      page arms (collapsed) against the session-level baseline
 
 The difference of every other arm against the base arm, per question, at one k: the mean, a 95% percentile bootstrap interval (10,000 resamples, a fixed
 seed, so two runs print the same numbers) and the number of questions the arm wins and loses. Also the per-type table of the base arm and the named arms.
@@ -54,8 +55,15 @@ def main() -> None:
         "--base", default="R0 FTS5", help="the start of the base arm's name"
     )
     parser.add_argument("-k", default="8")
+    parser.add_argument("--merge", type=Path, action="append", default=[], help="also read the arms of this score file (e.g. the session-level run to compare against)")
+    parser.add_argument("--only", default=None, help="keep only the arms whose name contains this text (the base arm is always kept)")
     args = parser.parse_args()
     by_arm = load(args.scores)
+    for extra in args.merge:
+        by_arm.update(load(extra))
+    if args.only is not None:
+        base_name = next(a for a in by_arm if a.startswith(args.base))
+        by_arm = defaultdict(dict, {a: rows for a, rows in by_arm.items() if a == base_name or args.only in a})
     base = next(a for a in by_arm if a.startswith(args.base))
     ids = sorted(by_arm[base])
     rng = random.Random(SEED)

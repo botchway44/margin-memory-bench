@@ -26,24 +26,26 @@ RERANK_DEPTH = 30
 BATCH = 16
 
 
+def cut(text: str, chunk_chars: int) -> list[str]:
+    """The text cut at spaces into pieces of at most chunk_chars characters (a single longer word is cut); empty text gives no piece."""
+    out: list[str] = []
+    piece: list[str] = []
+    length = 0
+    for word in text.split():
+        word = word[:chunk_chars]
+        if piece and length + 1 + len(word) > chunk_chars:
+            out.append(" ".join(piece))
+            piece, length = [], 0
+        length += len(word) + (1 if piece else 0)
+        piece.append(word)
+    if piece:
+        out.append(" ".join(piece))
+    return out
+
+
 def passages(session: Session, chunk_chars: int) -> list[str]:
     """The session's user turns, each cut at spaces into pieces of at most chunk_chars characters (a single longer word is cut); empty turns are dropped."""
-    out: list[str] = []
-    for turn in session.turns:
-        if turn.role != "user":
-            continue
-        piece: list[str] = []
-        length = 0
-        for word in turn.content.split():
-            word = word[:chunk_chars]
-            if piece and length + 1 + len(word) > chunk_chars:
-                out.append(" ".join(piece))
-                piece, length = [], 0
-            length += len(word) + (1 if piece else 0)
-            piece.append(word)
-        if piece:
-            out.append(" ".join(piece))
-    return out
+    return [piece for turn in session.turns if turn.role == "user" for piece in cut(turn.content, chunk_chars)]
 
 
 def normalise(vector: list[float]) -> array[float]:
