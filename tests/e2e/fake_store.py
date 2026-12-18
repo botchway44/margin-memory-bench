@@ -16,6 +16,14 @@ from margin_bench.e2e.procs import pick_port
 
 CONVS: list[dict[str, object]] = [{"id": "c1", "workspaceId": "w"}, {"id": "c2", "workspaceId": "w"}, {"id": "c3", "workspaceId": "other"}]
 PAGES = {1: "page one text", 2: "page two text", 3: "page three text", 4: "page four text"}
+PAGE_EXTRAS: dict[int, str] = {}  # per page: markdown sections the store keeps on the page besides the person's words (thinking, tool calls); a test sets them
+
+
+def page_markdown(number: int) -> str:
+    """The page as `Notebook._write_page` writes it: the person's words, anything the test adds (thinking, tool traffic), then the answer is left out unless the test adds one."""
+    return f"# Page {number}\n\n## The person (2026-12-01 09:00)\n{PAGES[number]}\n" + PAGE_EXTRAS.get(number, "")
+
+
 INDEX = "# Notebook index\npage | when | what the person asked | tools\n\n" + "".join(f"{n} | 12-01 09:00 | ask {n} | -\n" for n in PAGES)
 NOTEBOOK_FOUND = [{"page": 3, "score": 4.2, "snippet": "snip three"}, {"page": 1, "score": 1.1, "snippet": "snip one"}]
 MESSAGES: list[dict[str, object]] = [
@@ -147,7 +155,7 @@ class FakeStore(socketserver.ThreadingTCPServer):
             if "what=index" in query:
                 return reply(200, j({"index": INDEX}))
             if "what=page" in query:
-                return reply(200, j({"page": PAGES[int(query.split("page=")[1].split("&")[0])]}))
+                return reply(200, j({"page": page_markdown(int(query.split("page=")[1].split("&")[0]))}))
             if self.search_reply is not None:
                 return reply(200, self.search_reply)
             return reply(200, j({"found": NOTEBOOK_FOUND, "episodes": [{"ep": 1}]}))
