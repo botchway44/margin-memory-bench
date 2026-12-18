@@ -28,6 +28,8 @@ class Comparison:
     only_b: list[str]
     order_a: str
     order_b: str
+    arm_order_a: list[str]
+    arm_order_b: list[str]
 
     @property
     def flip_rate(self) -> float | None:
@@ -40,6 +42,13 @@ def order_of(work: Path) -> str:
         return "unknown"
     config = as_dict(parse_object(path.read_text(encoding="utf-8"), str(path)).get("config", {}), "config")
     return get_str(config, "order", "forward")
+
+
+def arm_order_of(work: Path) -> list[str]:
+    path = work / "run.json"
+    if not path.is_file():
+        return []
+    return [str(a) for a in as_list(parse_object(path.read_text(encoding="utf-8"), str(path)).get("arm_order", []), "arm_order")]
 
 
 def files(work: Path) -> dict[str, Path]:
@@ -81,7 +90,7 @@ def compare(a: Path, b: Path) -> Comparison:
         if va is not None and vb is not None:
             judged += 1
             flips += va != vb
-    return Comparison(len(shared), equal, hashed, normalised, judged, flips, sorted(fa.keys() - fb.keys()), sorted(fb.keys() - fa.keys()), order_of(a), order_of(b))
+    return Comparison(len(shared), equal, hashed, normalised, judged, flips, sorted(fa.keys() - fb.keys()), sorted(fb.keys() - fa.keys()), order_of(a), order_of(b), arm_order_of(a), arm_order_of(b))
 
 
 def render(c: Comparison) -> str:
@@ -90,6 +99,8 @@ def render(c: Comparison) -> str:
              f"request hashes equal after the work path is normalised: {c.hashes_equal_normalised}/{c.both}"
              + ("" if c.hashes_equal == c.hashes_equal_normalised else " (the raw hashes differ because the work paths differ: use the SAME neutral path for a byte-identical repeat)"), f"verdict flip rate: {rate}",
              f"question order: A {c.order_a}, B {c.order_b}" + (" (different orders)" if c.order_a != c.order_b else " (SAME order: this is not the reversed repeat)")]
+    if c.arm_order_a or c.arm_order_b:
+        lines.append(f"arm order: A {', '.join(c.arm_order_a) or 'unknown'}; B {', '.join(c.arm_order_b) or 'unknown'}" + (" (different arm orders)" if c.arm_order_a != c.arm_order_b else " (same arm order)"))
     if c.only_a:
         lines.append(f"only in A ({len(c.only_a)}): " + ", ".join(c.only_a[:10]) + (" ..." if len(c.only_a) > 10 else ""))
     if c.only_b:
