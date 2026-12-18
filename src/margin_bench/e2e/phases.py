@@ -30,6 +30,9 @@ class MemorySettings:
     margin_bytes: int = int(memcheck.DEFAULT_MARGIN_GB * memcheck.GB)
     swap_percent: int = memcheck.DEFAULT_SWAP_PERCENT
     skip: bool = False
+    skip_swap: bool = False
+    max_swap_used_bytes: int = int(memcheck.DEFAULT_MAX_SWAP_USED_GB * memcheck.GB)
+    min_free_disk_bytes: int = 0
 
 
 @dataclass
@@ -43,11 +46,19 @@ def phase_models(spec: ServerSpec, phase: str) -> list[Path]:
     return [spec.summary_model] if phase == "feed" else [spec.qwen, spec.summary_model]
 
 
-def check_memory(spec: ServerSpec, phase: str, mem: MemorySettings) -> None:
+def gpu_models(spec: ServerSpec, phase: str) -> list[Path]:
+    """The model files a phase loads ON THE GPU: the summary model in the feed phase (unless `--summary-ngl 0`), the chat model in the ask phase (the summary model there runs on the CPU)."""
+    if phase == "feed":
+        return [spec.summary_model] if spec.summary_ngl > 0 else []
+    return [spec.qwen, *([spec.summary_model] if ASK_SUMMARY_NGL > 0 else [])]
+
+
+def check_memory(spec: ServerSpec, phase: str, mem: MemorySettings, window: int, work: Path) -> None:
     if spec.kind != "real":
         return
     try:
-        memcheck.preflight(phase_models(spec, phase), margin_bytes=mem.margin_bytes, swap_percent=mem.swap_percent, skip=mem.skip)
+        memcheck.preflight(phase_models(spec, phase), margin_bytes=mem.margin_bytes, swap_percent=mem.swap_percent, skip=mem.skip, skip_swap=mem.skip_swap,
+                           max_swap_used_bytes=mem.max_swap_used_bytes, gpu_models=gpu_models(spec, phase), window=window, work=work, min_free_disk_bytes=mem.min_free_disk_bytes)
     except memcheck.MemoryRefused as error:
         raise SystemExit(f"memory pre-flight refused before the {phase} phase: {error}") from error
 
@@ -66,7 +77,7 @@ def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item]
             jobs.setdefault(job.ident, (job, []))[1].append(arm)
     if not jobs:
         return
-    check_memory(spec, "feed", mem)
+    check_memory(spec, "feed", mem, window, ctx.work)
     summary = serversmod.start_summary_server(ctx.procs, spec, spec.summary_ngl, log_dir)
     try:
         for job, arms in jobs.values():
@@ -105,7 +116,7 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
         runnable.append((item, job, fed))
     if not runnable:
         return
-    check_memory(spec, "ask", mem)
+    check_memory(spec, "ask", mem, window, ctx.work)
     summary = serversmod.start_summary_server(ctx.procs, spec, ASK_SUMMARY_NGL, log_dir)
     chat = None
     try:

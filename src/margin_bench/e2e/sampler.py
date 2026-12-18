@@ -16,17 +16,24 @@ from .results import ResultStore
 
 def read_rss(pid: int) -> int:
     """Resident set size of `pid` in bytes (`ps` reports kilobytes); 0 when the process is gone."""
-    done = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    except OSError:
+        return 0  # no `ps`: a reading that cannot be taken must never end a run
     text = done.stdout.strip()
     return int(text) * 1024 if text.isdigit() else 0
 
 
-def read_swap() -> int:
-    return memcheck.read_memory().swap_used
+def read_swap() -> int | str:
+    """Swap in use in bytes, or "unavailable" when the machine cannot be read (a sampler never ends a run)."""
+    try:
+        return memcheck.read_memory().swap_used
+    except memcheck.MemoryRefused:
+        return "unavailable"
 
 
 class Sampler:
-    def __init__(self, store: ResultStore, rss: Callable[[int], int] | None = None, swap: Callable[[], int] | None = None) -> None:
+    def __init__(self, store: ResultStore, rss: Callable[[int], int] | None = None, swap: Callable[[], int | str] | None = None) -> None:
         self.store = store
         self.rss, self.swap = rss or read_rss, swap or read_swap
         self.peak: dict[int, int] = {}

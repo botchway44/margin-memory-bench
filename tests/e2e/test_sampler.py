@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from margin_bench.e2e import sampler
+from margin_bench.e2e import memcheck, sampler
 
 from .fakecli_helpers import drive, question, write_questions
 
@@ -29,3 +30,19 @@ def test_the_config_hash_survives_the_notes(tmp_path: Path, monkeypatch: pytest.
     qs = write_questions(tmp_path, [question("qa")])
     assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
     assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0  # a second invocation passes the configuration guard
+
+
+def test_unreadable_swap_and_rss_are_recorded_as_unavailable_not_a_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: object, **_k: object) -> int:
+        raise memcheck.MemoryRefused("vm_stat is not available")
+
+    monkeypatch.setattr(memcheck, "read_memory", refuse)
+    
+    def no_ps(*_a: object, **_k: object) -> object:
+        raise FileNotFoundError("ps")
+
+    monkeypatch.setattr(sampler, "subprocess", SimpleNamespace(run=no_ps))  # only the sampler's `ps` goes missing, not every subprocess in the test run
+    qs = write_questions(tmp_path, [question("qa")])
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
+    memory = json.loads((tmp_path / "work" / "run.json").read_text(encoding="utf-8"))["memory"]["4096"]
+    assert memory["start"]["swap_used_bytes"] == "unavailable" and memory["start"]["chat_rss_bytes"] == 0

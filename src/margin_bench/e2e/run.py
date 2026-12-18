@@ -53,6 +53,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--skip-memcheck", action="store_true", help="start the real servers even when the memory pre-flight refuses")
     p.add_argument("--memory-margin-gb", type=float, default=memcheck.DEFAULT_MARGIN_GB, help="room kept free on top of the model file sizes (default 4)")
     p.add_argument("--swap-limit-percent", type=int, default=memcheck.DEFAULT_SWAP_PERCENT, help="refuse when swap used is above this share of swap total (default 80)")
+    p.add_argument("--skip-swapcheck", action="store_true", help="skip only the swap check (macOS gives swap back slowly), keeping the RAM and GPU checks")
+    p.add_argument("--max-swap-used-gb", type=float, default=memcheck.DEFAULT_MAX_SWAP_USED_GB, help="swap is refused only when used is above BOTH the share below and this many GB (default 8)")
+    p.add_argument("--min-free-disk-gb", type=float, default=memcheck.DEFAULT_MIN_FREE_DISK_GB, help="refuse to start with less free disk than this where --work is (default 50; 0 = no check)")
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
@@ -132,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
     spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl, chat_tools=chat_tools)
-    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck)
+    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck, args.skip_swapcheck, int(args.max_swap_used_gb * memcheck.GB), int(args.min_free_disk_gb * memcheck.GB))
     if args.background_jobs == "on":
         raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
