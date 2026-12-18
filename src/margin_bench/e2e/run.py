@@ -80,8 +80,13 @@ def subset_ids(path: Path) -> list[str]:
 
 
 def _terminate(_signum: int, _frame: FrameType | None) -> None:
-    """SIGTERM ends the run like Ctrl-C does, so the `with ProcessManager` block stops every child by PID on the way out."""
+    """SIGTERM and SIGHUP (a closed terminal) end the run like Ctrl-C does, so the `with ProcessManager` block stops every child by PID on the way out."""
     raise KeyboardInterrupt
+
+
+def install_signal_handlers() -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, _terminate)
 
 
 def run_one(ctx: Context, key: Key, q: Question, mode: int, window: int, arm: str, servers: Servers) -> Result | None:
@@ -135,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    signal.signal(signal.SIGTERM, _terminate)
+    install_signal_handlers()
     with ProcessManager(args.work / "logs" / run_id) as procs:
         embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo else None  # one CPU embedding server for the whole run
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)

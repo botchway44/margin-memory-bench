@@ -23,7 +23,7 @@ from margin_bench.retrieval.arms import TOP
 from margin_bench.retrieval.evaluate import KS, Arms, Row, dump, pick, table
 from margin_bench.retrieval.longmemeval import Question, stream
 from margin_bench.retrieval.scoring import mean, ndcg_any, recall_all, recall_any, reciprocal_rank
-from margin_bench.retrieval.turns import PageDenseArm, PageFts5Arm, PageHybridArm, collapse, page_gold, pages_of
+from margin_bench.retrieval.turns import PageDenseArm, PageFts5Arm, PageHybridArm, assistant_gold_sessions, assistant_scored, collapse, page_gold, pages_of
 
 ARM_NAMES = ("p-fts-both", "p-fts-user", "p-dense-user", "p-dense-both", "p-hyb50-user", "p-hyb8-user", "p-hyb50-both", "p-hyb8-both")
 
@@ -59,16 +59,17 @@ def score(ranked: list[str], gold: frozenset[str], seconds: float, qid: str, kin
     )
 
 
-def run(arms: Sequence[PageArm], questions: Iterable[Question]) -> dict[str, list[Row]]:
+def run(arms: Sequence[PageArm], questions: Iterable[Question], assistant_scope: bool = False) -> dict[str, list[Row]]:
     rows: dict[str, list[Row]] = {}
     for arm in arms:
         rows[f"{arm.name} [pages]"] = []
         rows[f"{arm.name} [sessions]"] = []
     for n, q in enumerate(questions, start=1):
-        if not q.paper_scored():
+        if not (assistant_scored(q) if assistant_scope else q.paper_scored()):
             continue
         pages = pages_of(q)
-        gold_pages, gold_sessions = page_gold(q, pages), q.paper_gold()
+        gold_pages = page_gold(q, pages, assistant_scope)
+        gold_sessions = assistant_gold_sessions(q) if assistant_scope else q.paper_gold()
         for arm in arms:
             arm.index(q)
             start = time.perf_counter()
@@ -88,6 +89,7 @@ def main() -> None:
     parser.add_argument("--per-type", type=int, default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--arms", default=",".join(ARM_NAMES), help="comma list from: " + ", ".join(ARM_NAMES))
+    parser.add_argument("--assistant-scope", action="store_true", help="score the questions the paper leaves out because their evidence is only in an assistant reply")
     parser.add_argument("--dump", type=Path, default=None)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--margin-repo", type=Path, default=None)
@@ -99,7 +101,7 @@ def main() -> None:
     try:
         arms = [build(factory, name) for name in args.arms.split(",")]
         print("\n".join(f"{key}: {value}" for key, value in margin.provenance().items()))
-        rows = run(arms, pick(stream(path), args.per_type, args.limit))
+        rows = run(arms, pick(stream(path), args.per_type, args.limit), args.assistant_scope)
         if args.dump is not None:
             dump(args.dump, rows)
         for name, group in rows.items():
