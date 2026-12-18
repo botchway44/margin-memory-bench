@@ -40,7 +40,7 @@ uv sync
 uv run pytest
 ```
 
-Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). No Margin checkout, no model, no network, no dataset: 255 tests pass, 16 are skipped with a printed reason (6 need Margin, 10 are the gated stack tests). The package has no dependencies beyond the standard library.
+Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). No Margin checkout, no model, no network, no dataset: 366 tests pass, 18 are skipped with a printed reason (they need Margin or the gated stack). The package has no dependencies beyond the standard library.
 
 ## What needs Margin
 
@@ -54,7 +54,7 @@ The benchmark never copies Margin's code. It reads a checkout you point it at.
 Every results file records `margin_repo_commit` (`git -C $MARGIN_REPO rev-parse HEAD`) and `margin_cli_version`; the retrieval command prints both before its tables. Run the Margin-dependent tests:
 
 ```
-uv run pytest                                                            # 322 passed, 18 skipped (measured on a clean setup: no MARGIN_REPO, no stack)
+uv run pytest                                                            # 366 passed, 18 skipped (measured on a clean setup: no MARGIN_REPO, no stack)
 MARGIN_REPO=~/src/margin uv run pytest                                   # the 6 Margin tests run too: 6 fewer skipped (not measured here)
 MARGIN_REPO=~/src/margin MARGIN_CLI=~/src/margin/ui/apps/margin-cli/dist/bin.js \
   LME_E2E_STACK=1 PATH=<node 24>/bin:$PATH uv run pytest tests/e2e/test_stack.py   # the gated scripted-stack tests (also need uv and node)
@@ -70,7 +70,7 @@ The saved `raw/*.scores.jsonl.gz` files rebuild every paired table without any m
 
 ## Run the end-to-end adapter
 
-`docs/plans/longmemeval-adapter.md` is the plan; the module docstrings in `src/margin_bench/e2e/` describe each part. In short: `python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <folder outside any git checkout> --questions longmemeval_s_cleaned.json --mode 1 --window 16384 --subset src/margin_bench/e2e/fixtures/subset-36.json`, then `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses ports 8123, 8124, 6026 and 8888 (the owner's live Margin) and refuses a `--work` folder inside a git checkout.
+`docs/plans/longmemeval-adapter.md` is the plan; the module docstrings in `src/margin_bench/e2e/` describe each part. In short: `python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <folder outside any git checkout> --questions longmemeval_s_cleaned.json --mode 1 --window 16384 --subset src/margin_bench/e2e/fixtures/subset-36.json`, then `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses ports 8123, 8124, 6026 and 8888 (the owner's live Margin) refuses a `--work` folder inside a git checkout, and refuses a `--work` path that names the benchmark (margin, bench, lme, pilot, ...: the model reads that path), so use a neutral one such as `~/w/a`.
 
 ## Licences and data
 
