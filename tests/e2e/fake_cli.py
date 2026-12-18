@@ -4,7 +4,7 @@ It models what the adapter relies on and nothing else: a throwaway store kept in
 exist yet lands in `--workspace NAME`, or is loose; an existing chat stays where it is), and an `ask` whose `search_chats` looks ONLY inside the asking chat's own
 workspace (a loose chat sees only itself), as the real store does. The answer is `found: <message>` when a message in scope holds the word `needle`, else `not found`.
 
-Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path; while that file exists, an `ask` whose question holds `FAILME` exits 1 with 'error: Compute error' and no answer.
+Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path to a file holding a count; while it is above 0 an `ask` whose question holds `FAILME` uses one up and exits 1 with 'error: Compute error' and no answer.
 FAKE_CLI_NO_ANSWER_EXIT0 = 1: an `ask` of a `FAILME` question exits 0 but prints no answer event. FAKE_CLI_IGNORED = 1: `ask` prints a `setting_ignored` event.
 """
 
@@ -81,6 +81,18 @@ def ingest(args: list[str]) -> int:
     return 0
 
 
+def should_fail() -> bool:
+    """FAKE_CLI_FAIL_FILE names a file holding a count: while it is above 0 each FAILME ask uses one up and fails."""
+    path = os.environ.get("FAKE_CLI_FAIL_FILE")
+    if not path or not Path(path).is_file():
+        return False
+    left = int(Path(path).read_text(encoding="utf-8").strip() or "0")
+    if left <= 0:
+        return False
+    Path(path).write_text(str(left - 1), encoding="utf-8")
+    return True
+
+
 def ask(args: list[str]) -> int:
     url, conv, question = option(args, "--store"), option(args, "--conv"), option(args, "--question")
     chats = load(url)
@@ -89,8 +101,7 @@ def ask(args: list[str]) -> int:
     say({"event": "run_start", "versions": {"cli": "fake"}})
     if os.environ.get("FAKE_CLI_IGNORED") == "1":
         say({"event": "setting_ignored", "setting": "temperature", "value": 0, "why": "fake"})
-    fail_file = os.environ.get("FAKE_CLI_FAIL_FILE")
-    if "FAILME" in question and fail_file and Path(fail_file).exists():
+    if "FAILME" in question and should_fail():
         if os.environ.get("FAKE_CLI_NO_ANSWER_EXIT0") == "1":
             say({"event": "run_end", "exit": "error", "compactionFailed": 0})
             return 0

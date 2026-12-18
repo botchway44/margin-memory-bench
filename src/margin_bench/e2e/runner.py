@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +24,7 @@ from margin_bench.retrieval.longmemeval import Question
 from . import arms as armsmod
 from . import evidence as evidencemod
 from . import feed as feedmod
-from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, Event, MarginCli
+from .cli import TEMPERATURE_SEED, THRESHOLD, CliOutputError, CliRun, CliTimeout, Event, MarginCli
 from .hybrid import Embedding, Hybrid
 from .jsonx import get_int, get_str
 from .procs import ProcessManager
@@ -35,6 +36,17 @@ SETTINGS = {"temperature": 0, "customJson": json.dumps({"seed": TEMPERATURE_SEED
 
 class FeedFailed(RuntimeError):
     """A seed or ingest command did not exit 0 or 5; the question is not asked and no result is written."""
+
+
+class AskFailed(RuntimeError):
+    """`ask` exited with a code other than 0 or 5, or printed no `answer` event: there is no answer to score (a failed ask must never become an empty 'no')."""
+
+    def __init__(self, message: str, exit_code: int, stderr: str) -> None:
+        super().__init__(message)
+        self.exit_code, self.stderr = exit_code, stderr
+
+
+ATTEMPTS = 2  # a failed question is retried once, in the same run
 
 
 @dataclass(frozen=True)
@@ -107,7 +119,41 @@ def _feed(ctx: Context, question: Question, built: feedmod.Feed, store_url: str,
     return runs
 
 
-def run_question(ctx: Context, question: Question, mode: int, window: int, arm: str, servers: Servers) -> Result:
+def _failure_text(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"[:600]
+
+
+def guarded(ctx: Context, key: Key, attempt: Callable[[], Result]) -> Result | None:
+    """Run `attempt` up to ATTEMPTS times. A success after a failure keeps the result and records the failed attempts in `retries`. A question that fails every time
+    gets `failed/<same path>.json` (exit code, stderr tail, timestamp, one line per attempt) and NO result file; the run goes on with the next question."""
+    failures: list[str] = []
+    last: Exception | None = None
+    for _ in range(ATTEMPTS):
+        try:
+            result = attempt()
+        except (FeedFailed, AskFailed, CliTimeout, CliOutputError, RuntimeError, OSError, ValueError) as error:
+            failures.append(_failure_text(error))
+            last = error
+            print(f"{key.qid} mode {key.mode} window {key.window} {key.arm}: attempt failed ({failures[-1][:120]})", flush=True)
+            continue
+        if failures:
+            result.retries = failures
+            ctx.store.write(key, result)
+        return result
+    code = last.exit_code if isinstance(last, AskFailed) else -1
+    tail = last.stderr.strip()[-400:] if isinstance(last, AskFailed) else ""
+    ctx.store.write_failed(key, {"qid": key.qid, "mode": key.mode, "window": key.window, "arm": key.arm, "run_id": ctx.run_id, "cli_exit_code": code, "stderr_tail": tail,
+                                 "timestamp": datetime.now(UTC).isoformat(timespec="seconds"), "attempts": failures})
+    return None
+
+
+def run_question(ctx: Context, question: Question, mode: int, window: int, arm: str, servers: Servers) -> Result | None:
+    """One question and arm, retried once on failure (`guarded`); None when it was dropped."""
+    key = Key(question.id, mode, window, arm, ctx.background_jobs)
+    return guarded(ctx, key, lambda: _attempt(ctx, question, mode, window, arm, servers))
+
+
+def _attempt(ctx: Context, question: Question, mode: int, window: int, arm: str, servers: Servers) -> Result:
     key = Key(question.id, mode, window, arm, ctx.background_jobs)
     folder = ctx.work / "feeds" / f"mode{mode}" / question.id
     if arm not in armsmod.MEMORY_ARMS:  # floor and oracle feed other turns than the full haystack: a folder of their own per arm and window (hybrid feeds the margin haystack)
@@ -144,6 +190,8 @@ def run_question(ctx: Context, question: Question, mode: int, window: int, arm: 
     finally:
         cli.stop_stack(stack)
     answers = asked.of_kind("answer")
+    if asked.exit_code not in (0, 5) or not answers:
+        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event"), asked.exit_code, asked.stderr)
     ends = asked.of_kind("run_end")
     answer_event = answers[-1] if answers else {}
     end = ends[-1] if ends else {}

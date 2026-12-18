@@ -27,7 +27,7 @@ from .hybrid import Embedding, start_embedding
 from .jsonx import as_list, as_str, parse_object
 from .procs import ProcessManager
 from .results import Key, ResultStore
-from .runner import Context, cli_commit, run_question
+from .runner import ATTEMPTS, Context, cli_commit, guarded, run_question
 from .servers import Servers, ServerSpec, sha256_cached, start_servers
 
 
@@ -49,6 +49,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
+    p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
@@ -93,8 +94,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
-    todo = [t for t in plan if not store.done(Key(t[0].id, t[1], t[2], t[3], background))]
-    print(f"{len(plan)} runs, {len(plan) - len(todo)} finished, {len(todo)} to do", flush=True)
+    keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
+    dropped = [t for t in plan if not args.retry_failed and store.dropped(keys[t])]
+    todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
+    print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
@@ -120,7 +123,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         for q, m, w, a in todo:
             if w not in servers:  # one chat server per window, started once and kept for the run
                 servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
-            result = paper.run_question(ctx, q, w, servers[w]) if a == "paper-oracle" else run_question(ctx, q, m, w, a, servers[w])
+            key = keys[(q, m, w, a)]
+            result = guarded(ctx, key, lambda: paper.run_question(ctx, q, w, servers[w])) if a == "paper-oracle" else run_question(ctx, q, m, w, a, servers[w])
+            if result is None:
+                print(f"{q.id} mode {m} window {w} {a}: DROPPED after {ATTEMPTS} failed attempts (see failed/)", flush=True)
+                continue
             print(f"{q.id} mode {m} window {w} {a}: exit {result.exit}, {len(result.compactions)} compaction(s), answer {result.answer[:60]!r}", flush=True)
     return 0
 

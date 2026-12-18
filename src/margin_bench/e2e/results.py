@@ -70,6 +70,7 @@ class Result:
     # S3b, measured from the request dumps (evidence.py has the exact definitions); null = not measured, and the value of every older result file
     evidence_live_at_question: bool | None = None
     evidence_tool: str | None = None
+    retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 
 def config_hash(config: dict[str, object]) -> str:
@@ -106,9 +107,29 @@ class ResultStore:
     def done(self, key: Key) -> bool:
         return self.path(key).is_file()
 
+    def failed_path(self, key: Key) -> Path:
+        return self.work / "failed" / key.relative().relative_to("results")
+
+    def dropped(self, key: Key) -> bool:
+        """The question failed on every attempt (a record in `failed/`, no result file). A resume skips it; `--retry-failed` runs it again."""
+        return self.failed_path(key).is_file() and not self.done(key)
+
+    def write_failed(self, key: Key, record: dict[str, object]) -> Path:
+        path = self.failed_path(key)
+        atomic_write(path, json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+        return path
+
+    def clear_failed(self, key: Key) -> None:
+        self.failed_path(key).unlink(missing_ok=True)
+
+    def failed_records(self) -> list[tuple[Path, dict[str, object]]]:
+        base = self.work / "failed"
+        return [(p.relative_to(base), as_dict(json.loads(p.read_text(encoding="utf-8")), str(p))) for p in sorted(base.rglob("*.json"))] if base.is_dir() else []
+
     def write(self, key: Key, result: Result) -> Path:
         path = self.path(key)
         atomic_write(path, json.dumps(asdict(result), indent=1, ensure_ascii=False) + "\n")
+        self.clear_failed(key)
         return path
 
     def read(self, key: Key) -> dict[str, object]:
