@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class ServerSpec:
     qwen: Path = DEFAULT_QWEN
     summary_model: Path = DEFAULT_SUMMARY
     summary_ngl: int = 99
+    chat_tools: tuple[str, ...] = ()  # the llama-server tools of the chat model (asktools.DEFAULT unless --chat-tools says otherwise)
 
 
 @dataclass(frozen=True)
@@ -40,12 +42,12 @@ class Servers:
     pids: tuple[int, ...]
 
 
-def real_chat_argv(model: Path, port: int, window: int) -> list[str]:
+def real_chat_argv(model: Path, port: int, window: int, tools: Sequence[str] = ("read_file", "file_glob_search", "grep_search")) -> list[str]:
     """The plan's chat-model flags (section 2a), minus the drafter, the vision file and the host cache, for determinism."""
     return [
         "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", str(window), "-np", "1", "-ngl", "99", "-fa", "on",
         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--jinja", "--no-reasoning-preserve", "--cache-ram", "0",
-        "--tools", "read_file,file_glob_search,grep_search", "--seed", str(SEED),
+        *(["--tools", ",".join(tools)] if tools else []), "--seed", str(SEED),
     ]
 
 
@@ -116,7 +118,7 @@ def start_chat_server(procs: ProcessManager, spec: ServerSpec, window: int, log_
     elif spec.kind == "real":
         if not spec.qwen.is_file():
             raise FileNotFoundError(f"model file not found: {spec.qwen}")
-        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window), port, 900)
+        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window, spec.chat_tools), port, 900)
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
     return Server(f"http://127.0.0.1:{port}", child.pid, child)

@@ -20,7 +20,8 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import memcheck, paths, provenance
+from . import arms as armsmod
+from . import asktools, memcheck, paths, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
@@ -58,6 +59,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
     p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question order; repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
+    p.add_argument("--chat-tools", default=",".join(asktools.DEFAULT), help="the chat model's llama-server tools in the ask phase (default: the plan's three read-only file tools; 'none' offers no file tool). A write or shell tool is refused")
     p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
@@ -102,6 +104,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit(f"arm {arm!r} is not built yet (built: {ARMS})")
     if inside_repo(args.work):
         raise SystemExit(f"--work {args.work} is inside a git checkout: results, request dumps and stores belong outside the repo")
+    chat_tools = asktools.parse(args.chat_tools)
+    try:
+        asktools.check_read_only(chat_tools, [flag for arm in arms for flag in armsmod.ask_flags(arm)])
+    except asktools.ToolsRefused as error:
+        raise SystemExit(f"refused to start: {error}") from error
     revealing = paths.revealing_words(args.work)
     if revealing and not args.allow_revealing_path:
         raise SystemExit(f"--work {args.work} holds {revealing}: the model reads the fed store's path in its chat text, so it would learn this is a benchmark. Use a neutral folder (for example ~/w/a) or pass --allow-revealing-path")
@@ -124,7 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
-    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl)
+    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl, chat_tools=chat_tools)
     mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck)
     if args.background_jobs == "on":
         raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
@@ -139,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, **inputs}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, arms), **inputs}
     digest = store.check_config(config)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
