@@ -1,0 +1,37 @@
+# data, models and run output stay OUT of git (downloaded or produced next to the repo, see README)
+*.gguf
+*.safetensors
+*.bin
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+/data/
+/work/
+/runs/
+/cache/
+longmemeval*.json
+!tests/fixtures/lme_tiny.json
+!tests/fixtures/e2e/lme_order.json
+**/request-dumps/
+*.log
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.pyright/
+dist/
+build/
+*.egg-info/
+
+# local
+.DS_Store
+.env
+.env.*
+scratch-work/
+
+# NOT ignored on purpose: the golden feed fixtures (*.jsonl) under tests/fixtures/e2e/golden, and the saved score files docs/results/**/raw/*.jsonl.gz
+!tests/fixtures/e2e/golden/**/*.jsonl
+!*.jsonl.gz
