@@ -6,6 +6,7 @@ child starts (`uv`, then python) go with it. Every start checks the command line
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import signal
@@ -19,6 +20,8 @@ from types import TracebackType
 from typing import Self
 
 from margin_bench.retrieval.llama import RESERVED_PORTS, free_port
+
+from .results import atomic_write
 
 LIVE_PORTS = RESERVED_PORTS  # 8123 model and page, 8124 chat store, 6026 trace viewer, 8888 the local browser's page
 
@@ -71,8 +74,9 @@ def wait_http(url: str, timeout: float, alive: Callable[[], bool]) -> None:
 
 
 class Managed:
-    def __init__(self, name: str, process: subprocess.Popen[bytes]) -> None:
+    def __init__(self, name: str, process: subprocess.Popen[bytes], argv: list[str] | None = None) -> None:
         self.name = name
+        self.argv = argv or []
         self.process = process
         self.pid = process.pid
 
@@ -109,9 +113,17 @@ class ProcessManager:
             )
         finally:
             log.close()
-        child = Managed(name, process)
+        return self._add(Managed(name, process, list(argv)))
+
+    def _add(self, child: Managed) -> Managed:
         self.children.append(child)
+        self._write_pids()
         return child
+
+    def _write_pids(self) -> None:
+        """`pids.json` in the log folder lists the live children (pid, name, command line), so a leftover can be cleaned by hand, by PID, if the run is killed hard."""
+        rows = [{"pid": c.pid, "name": c.name, "argv": c.argv} for c in self.children]
+        atomic_write(self.log_dir / "pids.json", json.dumps(rows, indent=1))
 
     def spawn_piped(self, name: str, argv: Sequence[str], env: Mapping[str, str] | None = None, cwd: Path | None = None) -> Managed:
         """Like `start`, but stdout is a pipe the caller reads (the `stack` command prints its URL there); stderr goes to the log."""
@@ -124,9 +136,7 @@ class ProcessManager:
             )
         finally:
             log.close()
-        child = Managed(name, process)
-        self.children.append(child)
-        return child
+        return self._add(Managed(name, process, list(argv)))
 
     def stop(self, child: Managed, grace: float = 8.0) -> None:
         """SIGTERM the child's process group (the child is its leader), wait, then SIGKILL the group; reap the child; never touches another PID."""
@@ -144,6 +154,7 @@ class ProcessManager:
         self.stopped_pids.append(pid)
         if child in self.children:
             self.children.remove(child)
+        self._write_pids()
 
     @staticmethod
     def _signal_group(pid: int, sig: signal.Signals) -> None:

@@ -5,7 +5,7 @@
     client.py        sends one prompt to an OpenAI-style chat server and returns the raw reply; the official and the strict yes/no
     normalise.py     text to comparable tokens: case, punctuation, number words, date forms
     precheck.py      the deterministic check for short gold answers and abstention: yes, no or undecided
-    judge.py         pre-check first, the model when undecided; one Verdict per answer that records the path that decided
+    judge.py         the model gives every label, the pre-check is a cross-check kept beside it; one Verdict per answer
     report.py        counts per path and per type, official and strict accuracy
     handlabel.py     the blind stratified sample for the owner: JSONL, a readable sheet, a label template, and reading the labels back
     agreement.py     agreement, Cohen's kappa, the confusion table per type, and the 'judge trusted' verdict (>= 0.90)

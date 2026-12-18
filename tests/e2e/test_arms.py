@@ -41,7 +41,7 @@ def test_floor_never_goes_over_the_budget_by_one_token() -> None:
 def test_floor_feed_is_one_chat_with_the_kept_turns_and_the_search_flag_off() -> None:
     question = question_of(compact_raw(7))
     built = arms.floor_feed(question, 2048, overhead=0)
-    assert built.mode == 1 and built.question_chat == "cq-floor" and built.ingests == (("cq-floor", "turns.jsonl"),) and built.seed_file is None
+    assert built.mode == 1 and built.question_chat == feedmod.neutral_tag("cq", "floor") and built.ingests == ((built.question_chat, "turns.jsonl"),) and built.seed_file is None
     rows = [json.loads(line) for line in built.files["turns.jsonl"].splitlines()]
     assert [r["role"] for r in rows] == ["user", "assistant", "user", "assistant"]
     assert rows[0]["content"].startswith("user 6") and rows[2]["content"].startswith("user 7")
@@ -54,7 +54,7 @@ def test_floor_with_nothing_that_fits_asks_in_an_empty_seeded_chat() -> None:
     built = arms.floor_feed(question, 512, overhead=0)
     assert built.ingests == () and built.seed_file == "seed.jsonl"
     seed = [json.loads(line) for line in built.files["seed.jsonl"].splitlines()]
-    assert len(seed) == 1 and seed[0]["id"] == "cq-floor" and seed[0]["messages"] == []
+    assert len(seed) == 1 and seed[0]["id"] == feedmod.neutral_tag("cq", "floor") and seed[0]["messages"] == []
 
 
 def test_oracle_feeds_only_the_evidence_sessions_as_mode_1() -> None:
@@ -66,7 +66,7 @@ def test_oracle_feeds_only_the_evidence_sessions_as_mode_1() -> None:
     built = arms.feed_for(question, 1, 65536, "oracle")
     rows = [json.loads(line) for line in built.files["turns.jsonl"].splitlines()]
     assert len(rows) == 4 and rows[0]["content"].startswith("user 2") and rows[2]["content"].startswith("user 5")
-    assert built == feedmod.mode1(oracle) and built.question_chat == "cq-m1"
+    assert built == feedmod.mode1(oracle, "oracle") and built.question_chat == feedmod.neutral_tag("cq", "oracle")
 
 
 def test_reference_arms_run_in_mode_1_only_and_unknown_arms_are_refused() -> None:

@@ -16,6 +16,7 @@ from margin_bench.e2e.analysis.stats import (
     mcnemar_fraction,
     mean_difference,
     recovery,
+    recovery_gap,
     recovery_point,
     required_net,
 )
@@ -112,10 +113,10 @@ def test_recovery_by_hand() -> None:
     margin = [True, True, True, True, False, False]
     oracle = [True] * 6
     # (4 - 2) / (6 - 2) = 0.5
-    assert recovery_point(margin, floor, oracle) == pytest.approx(0.5)
+    assert recovery_point(margin, floor, oracle, min_gap=1) == pytest.approx(0.5)
     # the oracle does not beat the floor: undefined, not infinity
-    assert recovery_point(margin, oracle, floor) is None
-    assert recovery_point(margin, floor, floor) is None
+    assert recovery_point(margin, oracle, floor, min_gap=1) is None
+    assert recovery_point(margin, floor, floor, min_gap=1) is None
     # resampling only q2 q2 q2 q4 q4 q4: floor 0, margin 3, oracle 6 -> (3-0)/(6-0) = 0.5 ; resampling q0 q0 only: oracle - floor = 0 -> undefined
     stat = recovery(margin, floor, oracle)
     assert stat([2, 2, 2, 4, 4, 4]) == pytest.approx(0.5)
@@ -128,3 +129,12 @@ def test_recovery_interval_counts_the_resamples_where_it_exists() -> None:
     oracle = [True, True, True, True, False, False]
     interval = bootstrap(6, recovery(margin, floor, oracle))
     assert interval is not None and 0 < interval.defined <= interval.resamples
+
+
+def test_a_recovery_over_a_tiny_gap_is_not_a_number() -> None:
+    """oracle - floor = 1 question: (4 - 0) / 1 = 4.0 is arithmetic, not a measurement. Below the minimum gap (default 5 questions) there is no point estimate."""
+    margin, floor, oracle = [True] * 4, [False] * 4, [True, False, False, False]
+    assert recovery_point(margin, floor, oracle, min_gap=1) == 4.0
+    assert recovery_point(margin, floor, oracle) is None
+    assert recovery_point([True] * 5 + [False], [False] * 6, [True] * 5 + [False]) == pytest.approx(1.0)  # a gap of exactly 5 is enough
+    assert recovery_gap(floor, oracle) == 1

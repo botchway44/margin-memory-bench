@@ -9,7 +9,7 @@ import pytest
 
 from margin_bench.e2e import fakeset, report
 
-FILES = {"comparisons.md", "power.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "report.md"}
+FILES = {"comparisons.md", "power.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "failures.md", "report.md"}
 
 
 @pytest.fixture

@@ -85,15 +85,15 @@ def _jsonl(rows: list[dict[str, object]]) -> str:
 
 
 def floor_feed(question: Question, window: int, overhead: int = FLOOR_OVERHEAD_TOKENS) -> Feed:
-    chat = f"{question.id}-floor"
+    chat = feedmod.neutral_tag(question.id, "floor")
     kept = floor_pairs(question, window, overhead)
     padded = tuple(feedmod.mode1_lines(question)[1])
     if not kept:
         # nothing fits: the question is asked in an empty chat (seeded, because `ingest` of an empty file would make no chat)
-        seed = {"id": chat, "workspace": f"lme-{question.id}", "createdAt": parse_date_ms(feedmod.in_date_order(question.sessions)[-1].date) if question.sessions else 0, "messages": []}
-        return Feed(1, chat, {"seed.jsonl": _jsonl([seed])}, (), "seed.jsonl", padded)
+        seed = {"id": chat, "workspace": "p-" + chat[2:], "createdAt": parse_date_ms(feedmod.in_date_order(question.sessions)[-1].date) if question.sessions else 0, "messages": []}
+        return Feed(1, chat, {"seed.jsonl": _jsonl([seed])}, (), "seed.jsonl", "", {"tag": chat, "chat": chat}, padded)
     rows: list[dict[str, object]] = [{"role": line.role, "content": line.content, "timestamp": line.timestamp} for pair in kept for line in pair]
-    return Feed(1, chat, {"turns.jsonl": _jsonl(rows)}, ((chat, "turns.jsonl"),), None, padded)
+    return Feed(1, chat, {"turns.jsonl": _jsonl(rows)}, ((chat, "turns.jsonl"),), None, "", {"tag": chat, "chat": chat}, padded)
 
 
 def notes_for(question: Question, window: int, arm: str) -> list[str]:
@@ -131,7 +131,7 @@ def feed_for(question: Question, mode: int, window: int, arm: str) -> Feed:
     if arm == "floor":
         return floor_feed(question, window)
     if arm == "oracle":
-        return feedmod.mode1(oracle_question(question))
+        return feedmod.mode1(oracle_question(question), "oracle")
     raise ArmError(f"arm {arm} is not fed through margin-cli")
 
 

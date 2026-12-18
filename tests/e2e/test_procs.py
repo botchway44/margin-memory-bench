@@ -63,3 +63,42 @@ def test_every_child_is_stopped_by_pid_and_its_helpers_with_it(tmp_path: Path) -
     assert manager.children == []
     with pytest.raises(ProcessLookupError):  # the helper it started was in the same group and is gone too
         os.killpg(pid, 0)
+
+
+def test_pids_json_lists_the_live_children_for_manual_cleanup(tmp_path: Path) -> None:
+    import json
+
+    manager = ProcessManager(tmp_path)
+    child = manager.start("sleeper", [sys.executable, "-c", "import time; time.sleep(60)"])
+    listed = json.loads((tmp_path / "pids.json").read_text(encoding="utf-8"))
+    assert [(e["pid"], e["name"]) for e in listed] == [(child.pid, "sleeper")] and "time.sleep" in listed[0]["argv"][-1]
+    manager.stop(child)
+    assert json.loads((tmp_path / "pids.json").read_text(encoding="utf-8")) == []
+
+
+def test_sighup_stops_the_children_like_sigterm(tmp_path: Path) -> None:
+    """A closed terminal sends SIGHUP: the run must stop its servers on the way out, not leave them for the owner to find."""
+    import signal
+    import subprocess
+
+    script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from margin_bench.e2e import run\n"
+        "from margin_bench.e2e.procs import ProcessManager\n"
+        "run.install_signal_handlers()\n"
+        "with ProcessManager(Path(sys.argv[1])) as m:\n"
+        "    child = m.start('sleeper', [sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "    print(child.pid, flush=True)\n"
+        "    time.sleep(60)\n"
+    )
+    runner = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    assert runner.stdout is not None
+    pid = int(runner.stdout.readline())
+    assert pid_exists(pid)
+    runner.send_signal(signal.SIGHUP)
+    runner.wait(timeout=30)
+    deadline = time.monotonic() + 10
+    while pid_exists(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not pid_exists(pid)

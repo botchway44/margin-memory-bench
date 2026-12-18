@@ -54,7 +54,8 @@ The benchmark never copies Margin's code. It reads a checkout you point it at.
 Every results file records `margin_repo_commit` (`git -C $MARGIN_REPO rev-parse HEAD`) and `margin_cli_version`; the retrieval command prints both before its tables. Run the Margin-dependent tests:
 
 ```
-MARGIN_REPO=~/src/margin uv run pytest                                   # 261 passed, 10 skipped
+uv run pytest                                                            # 322 passed, 18 skipped (measured on a clean setup: no MARGIN_REPO, no stack)
+MARGIN_REPO=~/src/margin uv run pytest                                   # the 6 Margin tests run too: 6 fewer skipped (not measured here)
 MARGIN_REPO=~/src/margin MARGIN_CLI=~/src/margin/ui/apps/margin-cli/dist/bin.js \
   LME_E2E_STACK=1 PATH=<node 24>/bin:$PATH uv run pytest tests/e2e/test_stack.py   # the gated scripted-stack tests (also need uv and node)
 ```

@@ -164,3 +164,39 @@ def test_power_statement_reproduces_the_plan() -> None:
     text = power.render(36)
     assert "| 6 | 6/0: net 6 = 17 points of 36 | cannot |" in text and "| 10 | 9/1: net 8 = 22 points of 36 | 10/0: net 10 = 28 points of 36 |" in text
     assert "| 15 | 12/3: net 9 = 25 points of 36 |" in text and "| 20 | 15/5: net 10 = 28 points of 36 |" in text
+
+
+def test_one_common_question_set_is_used_in_every_headline_table(tmp_path: Path) -> None:
+    """A question missing from one arm is left out of EVERY arm's numbers, listed with the reason; it is never counted wrong (T1 to T4 and the comparisons)."""
+    from margin_bench.e2e import report
+
+    work = tmp_path / "work"
+    fakeset.build(work)
+    for tree in ("results", "judged"):
+        (work / tree / "bg-off" / "mode1" / str(fakeset.W64) / "margin" / "q07.r1.json").unlink()  # the Margin 64K answer to q07 (floor and oracle got it right)
+    (work / "failed" / "bg-off" / "mode1" / str(fakeset.W64) / "margin").mkdir(parents=True)
+    (work / "failed" / "bg-off" / "mode1" / str(fakeset.W64) / "margin" / "q07.r1.json").write_text('{"qid": "q07", "attempts": ["x", "y"]}', encoding="utf-8")
+    files = report.build(outcomes.load(work), fakeset.SECONDARY, None, fakeset.W64)
+    # q07 is out of every cell of every arm (35 questions each): floor q08-q12 (+q19 at 32K), Margin q01-q12 / ... / q08-q17, oracle q08-q30 = 23
+    assert "| floor (no memory) | 14.3% (5/35) | 17.1% (6/35) | 14.3% (5/35) |" in files["T1.md"]
+    assert "| Margin-FTS5 | 31.4% (11/35) | 51.4% (18/35) | 28.6% (10/35) |" in files["T1.md"] and "66.7% (24/36)" not in files["T1.md"] and "65.7% (23/35)" in files["T1.md"]
+    assert "| 1 | 64K | live | 35 |" in files["T4.md"] and "| 1 | 64K | live | 36 |" not in files["T4.md"]
+    assert "| P1 64K | Margin-FTS5 | floor | 35 |" in files["comparisons.md"]
+    assert "q07" in files["failures.md"] and "failed twice" in files["failures.md"] and "margin" in files["failures.md"]
+
+
+def test_a_judge_error_verdict_is_left_out_and_counted(tmp_path: Path) -> None:
+    fakeset.write(tmp_path, "floor", 1, fakeset.W16, [7])
+    verdict = tmp_path / "judged" / "bg-off" / "mode1" / str(fakeset.W16) / "floor" / "q07.r1.json"
+    verdict.write_text('{"question_id": "q07", "path": "error", "error": "empty reply", "official": false, "strict": false}', encoding="utf-8")
+    got = outcomes.load(tmp_path)
+    assert "q07" not in got.get(("floor", 1, fakeset.W16)) and got.judge_errors[("floor", 1, fakeset.W16)] == ["q07"] and len(got.get(("floor", 1, fakeset.W16))) == 35
+
+
+def test_t2_prints_the_gap_and_says_too_small_to_say_below_the_minimum(found: outcomes.Outcomes) -> None:
+    t = tables.Triple(("a", "b", "c", "d"), (True,) * 4, (False,) * 4, (True, False, False, False))
+    assert tables.recovery_cells(t) == ("too small to say", "-")
+    assert tables.recovery_cells(t, min_gap=1)[0] == "4.00"
+    text = tables.t2(found)
+    assert "| gap (oracle - floor, questions) |" in text and "| 18 |" in text and "| too small to say | - |" not in text
+    assert "| too small to say | - | 18 |" in tables.t2(found, min_gap=19)  # the 16K and 64K gaps are 18: below 19, no number
