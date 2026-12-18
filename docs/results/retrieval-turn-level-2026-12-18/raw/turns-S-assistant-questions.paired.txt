@@ -1,0 +1,6 @@
+base: pages FTS5 (user and assistant columns) [pages]; k=8; 51 questions; mean difference [95% CI] and wins/losses
+pages FTS5 (user column only) [pages]                         any -17.6 [-29.4, -7.8] 0/9 | all -17.6 [-29.4, -7.8] 0/9 | ndcg -21.4 [-32.3,-11.4] 1/16
+pages dense (bge-small, user part) [pages]                    any  -7.8 [-15.7, -2.0] 0/4 | all  -7.8 [-15.7, -2.0] 0/4 | ndcg  -9.8 [-19.6, -0.6] 6/12
+pages dense (bge-small, user and assistant) [pages]           any  +3.9 [ +0.0, +9.8] 2/0 | all  +3.9 [ +0.0, +9.8] 2/0 | ndcg  +9.0 [ +3.0,+15.8] 10/2
+pages hybrid (RRF depth 50; pages FTS5 (user and assistant c  any  -7.8 [-15.7, -2.0] 0/4 | all  -7.8 [-15.7, -2.0] 0/4 | ndcg  -7.0 [-16.1, +1.1] 6/9
+pages hybrid (RRF depth 50; pages FTS5 (user and assistant c  any  +0.0 [ +0.0, +0.0] 0/0 | all  +0.0 [ +0.0, +0.0] 0/0 | ndcg  +4.9 [ +1.8, +8.7] 9/0

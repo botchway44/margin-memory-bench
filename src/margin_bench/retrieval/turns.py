@@ -57,9 +57,19 @@ def pages_of(question: Question) -> list[Page]:
     return [page for position, session in enumerate(question.sessions) for page in session_pages(session, position)]
 
 
-def page_gold(question: Question, pages: list[Page]) -> frozenset[str]:
+def assistant_scored(question: Question) -> bool:
+    """A question the paper does NOT score because its evidence is only in the assistant's reply ("what did you recommend?"): not an abstention, no evidence flag on a user turn, one on an assistant turn."""
+    return not question.abstention and not question.user_evidence() and any(t.has_answer for s in question.sessions for t in s.turns if t.role == "assistant")
+
+
+def assistant_gold_sessions(question: Question) -> frozenset[str]:
+    """The same rule as `Question.paper_gold`, with the evidence flag read on any turn."""
+    return frozenset(s.id for s in question.sessions if "answer" in s.id and any(t.has_answer for t in s.turns))
+
+
+def page_gold(question: Question, pages: list[Page], assistant_scope: bool = False) -> frozenset[str]:
     """Pages that hold the evidence: in a gold session, with the evidence flag on any of the page's turns."""
-    gold_sessions = question.paper_gold()
+    gold_sessions = assistant_gold_sessions(question) if assistant_scope else question.paper_gold()
     return frozenset(p.id for p in pages if p.has_answer and question.sessions[p.session].id in gold_sessions)
 
 

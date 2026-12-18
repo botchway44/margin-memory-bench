@@ -7,7 +7,7 @@ import pytest
 
 from margin_bench.retrieval.arms_dense import cut, rrf
 from margin_bench.retrieval.longmemeval import Question, Session, Turn
-from margin_bench.retrieval.turns import Page, PageFts5Arm, PageHybridArm, collapse, page_gold, pages_of, session_pages
+from margin_bench.retrieval.turns import Page, PageFts5Arm, PageHybridArm, assistant_scored, collapse, page_gold, pages_of, session_pages
 
 
 def turn(role: str, content: str, answer: bool = False) -> Turn:
@@ -145,3 +145,21 @@ def test_hybrid_at_depth_two_drops_what_each_list_ranks_third_and_completes_the_
 
     # fts first two [3, 0], dense first two [4, 3]: 3 = 1/61 + 1/62, 4 = 1/61, 0 = 1/62; then the unseen 1 and 2 in order
     assert arm.positions(question((OTHER,), frozenset())) == [3, 4, 0, 1, 2]
+
+
+def test_a_question_whose_evidence_is_only_in_the_assistants_reply_is_scored_by_the_assistant_scope_with_its_own_gold():
+    s = Session("answer_s5", "d", (turn("user", "recommend a book"), turn("assistant", "read Dune", True), turn("user", "thanks")))
+    q = question((s, OTHER), frozenset({"answer_s5"}))
+
+    assert not q.paper_scored()
+    assert assistant_scored(q)
+    assert page_gold(q, pages_of(q), assistant_scope=True) == {"0:0"}
+    assert page_gold(q, pages_of(q)) == frozenset()  # the paper's gold sessions need evidence on a user turn
+
+
+def test_the_assistant_scope_skips_questions_with_evidence_on_a_user_turn_and_abstention():
+    assert not assistant_scored(question((GREETING,), frozenset({"answer_s1"})))  # user evidence: the paper scores it
+    s = Session("answer_s5", "d", (turn("user", "x"), turn("assistant", "y", True)))
+    abstain = Question("q1_abs", "single-session-assistant", "t", "d", "x", True, frozenset({"answer_s5"}), (s,))
+
+    assert not assistant_scored(abstain)
