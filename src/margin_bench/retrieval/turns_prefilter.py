@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import re
 from array import array
 from collections.abc import Sequence
 from typing import Literal
@@ -36,6 +37,14 @@ def hamming_rank(query: array[float], groups: list[list[array[float]]], keep: in
     coded = [((asked ^ sign_bits(v)).bit_count(), flat, page, piece) for flat, (page, piece, v) in enumerate((p, i, v) for p, group in enumerate(groups) for i, v in enumerate(group))]
     coded.sort(key=lambda c: (c[0], c[1]))
     return [(page, piece) for _, _, page, piece in coded[:keep]]
+
+
+def split_prefilter(name: str) -> tuple[str, bool, int | None]:
+    """An arm name without its prefilter ending: ("p-dense-user-pf250") is ("p-dense-user", True, 250); "-pf" alone uses Margin's own keep (None)."""
+    found = re.search(r"-pf(\d*)$", name)
+    if found is None:
+        return name, False, None
+    return name[: found.start()], True, int(found.group(1)) if found.group(1) else None
 
 
 def margin_prefilter() -> tuple[int, int]:

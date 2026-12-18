@@ -22,7 +22,7 @@ from margin_bench.retrieval.llama import Client
 from margin_bench.retrieval.longmemeval import Question, Session, Turn
 from margin_bench.retrieval.models import ModelSpec
 from margin_bench.retrieval.turns import PageDenseArm
-from margin_bench.retrieval.turns_prefilter import PagePrefilterDenseArm, hamming_rank, sign_bits
+from margin_bench.retrieval.turns_prefilter import PagePrefilterDenseArm, hamming_rank, sign_bits, split_prefilter
 
 SPEC = ModelSpec("fake", "fake.gguf", "embed", chunk_chars=900)
 VECTORS = {"p0": (1.0, 0.0), "p1": (0.8, 0.6), "p2": (-0.1, 0.995), "p3": (0.99, -0.14)}
@@ -86,6 +86,12 @@ def test_a_page_scores_its_best_kept_piece(tmp_path: Path):
 
     # pieces: p0 (H1), page 1 piece a = p3 vector (H1), page 1 piece b = p1 vector (H0), p2 (H1): keep 2 = piece b, then piece p0 (earliest of the ties)
     assert arm.positions(q) == [1, 0, 2]
+
+
+def test_an_arm_name_may_end_in_pf_and_a_keep_override():
+    assert split_prefilter("p-dense-user") == ("p-dense-user", False, None)
+    assert split_prefilter("p-dense-user-pf") == ("p-dense-user", True, None)
+    assert split_prefilter("p-hyb8-both-pf250") == ("p-hyb8-both", True, 250)
 
 
 @pytest.mark.needs_margin

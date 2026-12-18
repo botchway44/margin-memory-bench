@@ -24,7 +24,7 @@ from margin_bench.retrieval.evaluate import KS, Arms, Row, dump, pick, table
 from margin_bench.retrieval.longmemeval import Question, stream
 from margin_bench.retrieval.scoring import mean, ndcg_any, recall_all, recall_any, reciprocal_rank
 from margin_bench.retrieval.turns import PageDenseArm, PageFts5Arm, PageHybridArm, assistant_gold_sessions, assistant_scored, collapse, page_gold, pages_of
-from margin_bench.retrieval.turns_prefilter import PagePrefilterDenseArm, margin_prefilter
+from margin_bench.retrieval.turns_prefilter import PagePrefilterDenseArm, margin_prefilter, split_prefilter
 
 ARM_NAMES = ("p-fts-both", "p-fts-user", "p-dense-user", "p-dense-both", "p-hyb50-user", "p-hyb8-user", "p-hyb50-both", "p-hyb8-both")
 PREFILTER_ARMS = ("p-dense-user-pf", "p-dense-both-pf", "p-hyb8-user-pf", "p-hyb8-both-pf")  # the same, with the product's sign-code prefilter forced on (turns_prefilter.py)
@@ -38,29 +38,28 @@ class PageArm(Protocol):
     def positions(self, question: Question) -> list[int]: ...
 
 
-def dense_arm(factory: Arms, text: str, forced: bool) -> PageDenseArm:
+def dense_arm(factory: Arms, text: str, forced: bool, keep: int | None = None) -> PageDenseArm:
     """Dense over the user part or user and assistant; `forced`: Margin's sign-code prefilter (its own keep) used whatever the number of pieces."""
     if not forced:
         return PageDenseArm(factory.embedder("bge-small"), "user" if text == "user" else "both")
-    keep, _ = margin_prefilter()
-    return PagePrefilterDenseArm(factory.embedder("bge-small"), "user" if text == "user" else "both", keep=keep, threshold=0)
+    own_keep, _ = margin_prefilter()
+    return PagePrefilterDenseArm(factory.embedder("bge-small"), "user" if text == "user" else "both", keep=keep or own_keep, threshold=0)
 
 
 def build(factory: Arms, name: str) -> PageArm:
-    """An arm by name. "hyb<depth>-<text>": the shipped FTS5 over both columns fused with dense over the page's user part (or user and assistant). A "-pf" ending: the dense side uses the prefilter."""
-    forced = name.endswith("-pf")
-    name = name.removesuffix("-pf")
+    """An arm by name. "hyb<depth>-<text>": the shipped FTS5 over both columns fused with dense over the page's user part (or user and assistant). A "-pf" ending: the dense side uses the prefilter (Margin's own keep); "-pf500": keep 500 instead."""
+    name, forced, keep = split_prefilter(name)
     if name == "p-fts-both":
         return PageFts5Arm("both")
     if name == "p-fts-user":
         return PageFts5Arm("user")
     if name in ("p-dense-user", "p-dense-both"):
-        return dense_arm(factory, "user" if name.endswith("user") else "both", forced)
+        return dense_arm(factory, "user" if name.endswith("user") else "both", forced, keep)
     if name.startswith("p-hyb"):
         depth, text = name[len("p-hyb") :].split("-")
         if text not in ("user", "both"):
             raise SystemExit(f"unknown arm {name!r}")
-        return PageHybridArm(PageFts5Arm("both"), dense_arm(factory, text, forced), depth=int(depth))
+        return PageHybridArm(PageFts5Arm("both"), dense_arm(factory, text, forced, keep), depth=int(depth))
     raise SystemExit(f"unknown arm {name!r}; choose from: {', '.join((*ARM_NAMES, *PREFILTER_ARMS))}")
 
 
