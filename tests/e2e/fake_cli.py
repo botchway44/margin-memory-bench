@@ -40,11 +40,14 @@ def registry() -> Path:
     return folder
 
 
-def log(command: str, folder: Path | None) -> None:
+def log(command: str, folder: Path | None, args: list[str] | None = None) -> None:
     path = os.environ.get("FAKE_CLI_LOG")
     if path:
+        entry: dict[str, object] = {"command": command, "store": str(folder) if folder else None}
+        if args is not None:  # a `stack` records what the store would have started with: the search mode from the environment and the embedding url argument
+            entry.update({"search": os.environ.get("MARGIN_SEARCH"), "embedding_url": option(args, "--embedding-url"), "argv": args})
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"command": command, "store": str(folder) if folder else None}) + "\n")
+            handle.write(json.dumps(entry) + "\n")
 
 
 def store_dir(url: str) -> Path:
@@ -79,7 +82,7 @@ def stack(args: list[str]) -> int:
     (folder / MARKER).write_text("fake", encoding="utf-8")
     (folder / "stack.pid").write_text(str(os.getpid()), encoding="utf-8")
     (registry() / f"port-{port}").write_text(str(folder), encoding="utf-8")
-    log("stack", folder)
+    log("stack", folder, args)
     say({"event": "info", "data": {"url": f"http://127.0.0.1:{port}", "dataDir": str(folder), "pid": os.getpid()}})
 
     def stop(*_: object) -> None:

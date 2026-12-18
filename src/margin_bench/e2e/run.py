@@ -1,7 +1,7 @@
 """`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
 
     python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
-        --arm margin|hybrid|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
 
 `--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
 """
@@ -27,6 +27,8 @@ from .hybrid import Embedding, start_embedding
 from .jsonx import as_list, as_str, get_str, parse_object
 from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
+from .product import ARM as PRODUCT_ARM
+from .product import SEARCH_ENV
 from .results import Key, ResultStore
 from .runner import Context, cli_commit
 from .sampler import Sampler
@@ -141,7 +143,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     install_signal_handlers()
     with ProcessManager(args.work / "logs" / run_id) as procs:
-        embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo and args.phase != "feed" else None  # one CPU embedding server for the ask phases
+        wants_embedding = ("hybrid" in arms or PRODUCT_ARM in arms) and todo and args.phase != "feed"
+        embedding: Embedding | None = start_embedding(procs, args.work) if wants_embedding else None  # one CPU embedding server for the ask phases
+        if embedding is not None and PRODUCT_ARM in arms:
+            store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
+                                                  "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
         sampler, state = Sampler(store), RunState(dropped=gone)
         for window in args.window:

@@ -22,6 +22,8 @@ from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
 from .feedphase import FeedJob
 from .hybrid import Hybrid
 from .jsonx import get_int, get_str
+from .product import ARM as PRODUCT_ARM
+from .product import retrieval_record, search_env, store_extra, wait_indexed
 from .redact import portable_argv
 from .results import SCHEMA, Key, Result
 from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
@@ -49,17 +51,19 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     cwd = scratch / "cwd"
     cwd.mkdir(parents=True, exist_ok=True)
     copy = scratch / "store"
-    cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, ctx.cli.env, ctx.cli.timeout)
+    cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, {**ctx.cli.env, **search_env(arm)}, ctx.cli.timeout)  # MARGIN_SEARCH: hybrid for the product arm, fts for the others
     run_start = datetime.now(UTC).isoformat(timespec="seconds")
     snap = _snapshot(ctx, cli, ctx.work / "stores" / job.ident, copy)
     snapshot_sha = dir_sha256(copy)
-    stack = cli.start_stack(servers.summary_url, None, ctx.repo, extra=["--data-dir", str(copy)])
+    embedding = ctx.embedding
+    if arm == PRODUCT_ARM and (embedding is None or not embedding.url):
+        raise FeedFailed("the hybrid-product arm needs the embedding server's URL for the store's --embedding-url (run.py starts one)")
+    stack = cli.start_stack(servers.summary_url, None, ctx.repo, extra=store_extra(arm, copy, embedding.url if embedding else ""))
     retrieval: dict[str, object] = {"active": "fts5"}
     dump = scratch / "requests"
     try:
         with contextlib.ExitStack() as hold:
             ask_url = stack.url
-            embedding = ctx.embedding
             hybrid: Hybrid | None = None
             if arm == "hybrid":  # `ask` talks to the proxy; the feed went straight to the store (it ranks nothing)
                 if embedding is None:
@@ -67,6 +71,10 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
                 hybrid = hold.enter_context(Hybrid(stack.url, embedding.dense))
                 hybrid.index_store()
                 ask_url = hybrid.url
+            elif arm == PRODUCT_ARM and embedding is not None:  # no proxy: the store's own worker embeds the copy's queue; the first question waits for it
+                final = wait_indexed(stack.url)
+                retrieval = retrieval_record(embedding, final)
+                ctx.store.update_run(["hybrid_product", "final_status", job.ident], final.as_record())
             asked = cli.run("ask", ["--store", ask_url, "--model", servers.chat_url, "--conv", built.question_chat, "--question", question.text,
                                     "--date", question.date, "--window", str(window), "--threshold", str(THRESHOLD), "--no-cwd",
                                     "--settings", str(ctx.work / "bench-settings.json"), "--dump-requests", str(dump), *armsmod.ask_flags(arm), *workspace_flag(ctx, built)])
