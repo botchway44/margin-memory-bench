@@ -83,6 +83,12 @@ def _compactions(phase: str, run: CliRun) -> list[dict[str, object]]:
     return out
 
 
+def _workspace_flag(ctx: Context, question: Question, built: feedmod.Feed) -> list[str]:
+    """With `--s5` the session chats of Mode 2 live in project `lme-<qid>` (made by `ingest --workspace`); the question chat must land in the same project, or
+    `search_chats` (which looks only inside the asking chat's workspace) finds none of them."""
+    return ["--workspace", f"lme-{question.id}"] if ctx.s5 and built.mode == 2 else []
+
+
 def _feed(ctx: Context, question: Question, built: feedmod.Feed, store_url: str, window: int, folder: Path) -> list[CliRun]:
     runs: list[CliRun] = []
 
@@ -95,7 +101,7 @@ def _feed(ctx: Context, question: Question, built: feedmod.Feed, store_url: str,
     if built.seed_file and not (ctx.s5 and built.mode == 2):
         checked(ctx.cli.run("seed", ["--store", store_url, "--file", str(folder / built.seed_file)]))
     for chat, name in built.ingests:
-        extra = ["--workspace", f"lme-{question.id}"] if ctx.s5 and built.mode == 2 else []
+        extra = _workspace_flag(ctx, question, built)
         checked(ctx.cli.run("ingest", ["--store", store_url, "--conv", chat, "--file", str(folder / name), "--window", str(window),
                                        "--threshold", str(THRESHOLD), *extra]))
     return runs
@@ -131,7 +137,8 @@ def run_question(ctx: Context, question: Question, mode: int, window: int, arm: 
                 ask_url = hybrid.url
             asked = cli.run("ask", ["--store", ask_url, "--model", servers.chat_url, "--conv", built.question_chat, "--question", question.text,
                                     "--date", question.date, "--window", str(window), "--threshold", str(THRESHOLD), "--no-cwd",
-                                    "--settings", str(ctx.work / "bench-settings.json"), "--dump-requests", str(dump), *armsmod.ask_flags(arm)])
+                                    "--settings", str(ctx.work / "bench-settings.json"), "--dump-requests", str(dump), *armsmod.ask_flags(arm),
+                                    *_workspace_flag(ctx, question, built)])
             if hybrid is not None and embedding is not None:
                 retrieval = {"active": "hybrid", "embedding_model": embedding.model, "embedding_sha256": embedding.sha256, "fusion": "RRF k=60, first 50 of each", **hybrid.report()}
     finally:
