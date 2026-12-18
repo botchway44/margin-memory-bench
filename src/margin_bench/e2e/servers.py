@@ -42,7 +42,7 @@ def real_chat_argv(model: Path, port: int, window: int) -> list[str]:
     """The plan's chat-model flags (section 2a), minus the drafter, the vision file and the host cache, for determinism."""
     return [
         "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", str(window), "-np", "1", "-ngl", "99", "-fa", "on",
-        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--no-reasoning-preserve",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--no-reasoning-preserve", "--cache-ram", "0",
         "--tools", "read_file,file_glob_search,grep_search", "--seed", str(SEED),
     ]
 

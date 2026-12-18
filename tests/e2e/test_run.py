@@ -109,6 +109,7 @@ def test_real_server_command_lines_are_the_plans_and_never_a_live_port() -> None
     chat = servers.real_chat_argv(Path("/m/qwen.gguf"), 53001, 16384)
     assert chat[chat.index("-c") + 1] == "16384" and chat[chat.index("--seed") + 1] == "20261217"
     assert chat[chat.index("--tools") + 1] == "read_file,file_glob_search,grep_search" and "--no-reasoning-preserve" in chat
+    assert chat[chat.index("--cache-ram") + 1] == "0"  # the plan's determinism flag (section 4): no host prompt cache between requests
     summary = servers.real_summary_argv(Path("/m/gemma.gguf"), 53002)
     assert summary[summary.index("-c") + 1] == "32768" and summary[summary.index("--temp") + 1] == "0"
     refuse_live_argv(chat)
