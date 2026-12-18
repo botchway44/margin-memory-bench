@@ -1,0 +1,115 @@
+"""One result file per (background-jobs, mode, window, arm, question, repeat), written atomically; a restart skips the files that exist.
+
+Path: `<work>/results/bg-<on|off>/mode<M>/<W>/<arm>/<qid>.r<k>.json`. `<work>/run.json` holds the hash of the run-level settings (not of what was
+selected: modes, windows, arms and questions may grow between runs); a resume under a different hash is refused (plan section 4).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .jsonx import as_dict, parse_object
+
+SCHEMA = 1
+
+
+class ConfigMismatch(RuntimeError):
+    """The work folder was started under other settings."""
+
+
+@dataclass(frozen=True)
+class Key:
+    qid: str
+    mode: int
+    window: int
+    arm: str
+    background_jobs: bool
+    repeat: int = 1
+
+    def relative(self) -> Path:
+        bg = "on" if self.background_jobs else "off"
+        return Path("results") / f"bg-{bg}" / f"mode{self.mode}" / str(self.window) / self.arm / f"{self.qid}.r{self.repeat}.json"
+
+
+@dataclass
+class Result:
+    """The result line of plan section 4 that S1 can fill; later slices add `judge` fields beside it, never inside."""
+
+    schema: int
+    run_id: str
+    config_hash: str
+    run_start: str
+    qid: str
+    qtype: str
+    abstention: bool
+    mode: int
+    window: int
+    arm: str
+    repeat: int
+    background_jobs: bool
+    answer: str
+    exit: str
+    cli_exit_code: int
+    tool_calls: list[dict[str, object]]
+    compactions: list[dict[str, object]]
+    compaction_failed: int
+    feed_events: int
+    padded_turns: list[str]
+    prompt_n: int
+    predicted_n: int
+    request_hashes: list[str]
+    ms: dict[str, int]
+    versions: dict[str, object]
+    commands: list[list[str]] = field(default_factory=list)  # every margin-cli command line of this question (node path first), for audit
+    feed: str = "ingest"
+    notes: list[str] = field(default_factory=list)
+    # S3b, measured from the request dumps (evidence.py has the exact definitions); null = not measured, and the value of every older result file
+    evidence_live_at_question: bool | None = None
+    evidence_tool: str | None = None
+
+
+def config_hash(config: dict[str, object]) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Temp file in the same folder, then rename: a killed run leaves either no file or a whole one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+class ResultStore:
+    def __init__(self, work: Path) -> None:
+        self.work = work
+
+    def check_config(self, config: dict[str, object]) -> str:
+        """Record the run-level settings on first use; refuse a later run whose settings hash differs. Returns the hash."""
+        digest = config_hash(config)
+        path = self.work / "run.json"
+        if path.is_file():
+            saved = parse_object(path.read_text(encoding="utf-8"), str(path))
+            if saved.get("config_hash") != digest:
+                raise ConfigMismatch(f"{path} was written under another configuration ({saved.get('config_hash')} != {digest}); use a new --work folder")
+        else:
+            atomic_write(path, json.dumps({"config_hash": digest, "config": config}, indent=1, sort_keys=True))
+        return digest
+
+    def path(self, key: Key) -> Path:
+        return self.work / key.relative()
+
+    def done(self, key: Key) -> bool:
+        return self.path(key).is_file()
+
+    def write(self, key: Key, result: Result) -> Path:
+        path = self.path(key)
+        atomic_write(path, json.dumps(asdict(result), indent=1, ensure_ascii=False) + "\n")
+        return path
+
+    def read(self, key: Key) -> dict[str, object]:
+        return as_dict(json.loads(self.path(key).read_text(encoding="utf-8")), str(self.path(key)))

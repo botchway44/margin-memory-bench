@@ -1,0 +1,129 @@
+"""`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
+
+    python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
+        --arm margin|hybrid|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+
+`--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from types import FrameType
+
+from margin_bench import margin
+from margin_bench.retrieval.longmemeval import Question, load
+
+from . import paper
+from .arms import ARMS, MEMORY_ARMS
+from .cli import MarginCli
+from .hybrid import Embedding, start_embedding
+from .jsonx import as_list, as_str, parse_object
+from .procs import ProcessManager
+from .results import Key, ResultStore
+from .runner import Context, cli_commit, run_question
+from .servers import Servers, ServerSpec, sha256_cached, start_servers
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="margin_bench.e2e.run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--cli", type=Path, default=Path(os.environ[margin.CLI_ENV]) if os.environ.get(margin.CLI_ENV) else None, required=not os.environ.get(margin.CLI_ENV), help="margin-cli's dist/bin.js (default: $MARGIN_CLI)")
+    p.add_argument("--work", type=Path, required=True, help="work folder (results, feeds, logs); must be outside the repo")
+    p.add_argument("--questions", type=Path, required=True, help="a LongMemEval json file")
+    p.add_argument("--mode", type=int, choices=(1, 2), action="append", required=True)
+    p.add_argument("--window", type=int, action="append", required=True, help="tokens; repeat the flag for several windows")
+    p.add_argument("--arm", action="append", default=None, help=f"one of {ARMS}")
+    p.add_argument("--background-jobs", choices=("on", "off"), default="off", help="the store's model jobs (page summaries, pin observer): off for determinism")
+    p.add_argument("--ids", default="", help="comma-separated question ids (default: all)")
+    p.add_argument("--subset", type=Path, help="a subset file (fixtures/subset-36.json): its `ids` are the questions to run (added to --ids)")
+    p.add_argument("--servers", choices=("fake", "real"), default="real")
+    p.add_argument("--script", type=Path, help="the scripted model's script (fake servers)")
+    p.add_argument("--qwen", type=Path, help="the chat model file (real servers; default: the owner's run.sh path)")
+    p.add_argument("--summary-model", type=Path, help="the summary model file (real servers)")
+    p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
+    p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
+    p.add_argument("--node", default="node")
+    p.add_argument("--dry-run", action="store_true")
+    return p.parse_args(argv)
+
+
+def inside_repo(path: Path) -> bool:
+    folder = path.resolve()
+    return any((p / ".git").exists() for p in [folder, *folder.parents])
+
+
+def selected(questions: list[Question], ids: str) -> list[Question]:
+    if not ids:
+        return questions
+    wanted = [i for i in ids.split(",") if i]
+    by_id = {q.id: q for q in questions}
+    missing = [i for i in wanted if i not in by_id]
+    if missing:
+        raise SystemExit(f"unknown question id(s): {missing}")
+    return [by_id[i] for i in wanted]
+
+
+def subset_ids(path: Path) -> list[str]:
+    found = as_list(parse_object(path.read_text(encoding="utf-8"), str(path)).get("ids"), f"{path}: ids")
+    return [as_str(i, f"{path}: an id") for i in found]
+
+
+def _terminate(_signum: int, _frame: FrameType | None) -> None:
+    """SIGTERM ends the run like Ctrl-C does, so the `with ProcessManager` block stops every child by PID on the way out."""
+    raise KeyboardInterrupt
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    arms: list[str] = args.arm or ["margin"]
+    for arm in arms:
+        if arm not in ARMS:
+            raise SystemExit(f"arm {arm!r} is not built yet (built: {ARMS})")
+    if inside_repo(args.work):
+        raise SystemExit(f"--work {args.work} is inside a git checkout: results, request dumps and stores belong outside the repo")
+    background = args.background_jobs == "on"
+    ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
+    questions = selected(load(args.questions), ids)
+    store = ResultStore(args.work)
+    # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
+    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
+    todo = [t for t in plan if not store.done(Key(t[0].id, t[1], t[2], t[3], background))]
+    print(f"{len(plan)} runs, {len(plan) - len(todo)} finished, {len(todo)} to do", flush=True)
+    if args.dry_run:
+        for q, m, w, a in todo:
+            print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
+        return 0
+    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p))
+    models: dict[str, object] = {"kind": spec.kind}
+    if spec.kind == "real":
+        models.update({"qwen_sha256": sha256_cached(spec.qwen, args.work / "sha256-cache.json"), "summary_sha256": sha256_cached(spec.summary_model, args.work / "sha256-cache.json")})
+    elif args.script:
+        models["script"] = args.script.name
+    commit = cli_commit(args.cli)
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5}
+    digest = store.check_config(config)
+    repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
+    versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, "python": sys.version.split()[0],
+                                   **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    signal.signal(signal.SIGTERM, _terminate)
+    with ProcessManager(args.work / "logs" / run_id) as procs:
+        embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo else None  # one CPU embedding server for the whole run
+        ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
+        servers: dict[int, Servers] = {}
+        for q, m, w, a in todo:
+            if w not in servers:  # one chat server per window, started once and kept for the run
+                servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
+            result = paper.run_question(ctx, q, w, servers[w]) if a == "paper-oracle" else run_question(ctx, q, m, w, a, servers[w])
+            print(f"{q.id} mode {m} window {w} {a}: exit {result.exit}, {len(result.compactions)} compaction(s), answer {result.answer[:60]!r}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
