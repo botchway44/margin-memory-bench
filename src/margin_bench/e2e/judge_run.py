@@ -27,10 +27,10 @@ from urllib.parse import urlsplit
 
 from margin_bench.retrieval.longmemeval import Question, load
 
+from . import provenance
 from .jsonx import ShapeError, as_dict, get_str
 from .judge.client import ChatJudge, JudgeError
 from .judge.judge import JudgeInput, judge_answer
-from . import provenance
 from .procs import LIVE_PORTS, LivePortRefused, refuse_live_port
 from .results import atomic_write
 
