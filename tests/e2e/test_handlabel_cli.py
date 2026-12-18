@@ -51,7 +51,7 @@ def test_round_trip_the_owners_labels_come_back_through_the_report(work: Path, t
     with (out / "labels.csv").open("w", encoding="utf-8", newline="") as handle:  # an owner who agrees with the judge on all but one
         writer = csv.writer(handle)
         writer.writerow(["id", "label"])
-        flip = sorted(key)[0]
+        flip = min(key)
         for sid in sorted(key):
             writer.writerow([sid, "yes" if key[sid]["official"] != (sid == flip) else "no"])
     secondary = tmp_path / "secondary.json"
