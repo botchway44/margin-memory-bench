@@ -28,6 +28,7 @@ from .jsonx import as_list, as_str, parse_object
 from .procs import ProcessManager
 from .results import Key, Result, ResultStore
 from .runner import ATTEMPTS, Context, cli_commit, guarded, run_question
+from .sampler import Sampler
 from .servers import Servers, ServerSpec, start_servers
 
 
@@ -145,11 +146,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo else None  # one CPU embedding server for the whole run
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
         servers: dict[int, Servers] = {}
+        sampler = Sampler(store)
         for q, m, w, a in todo:
             if w not in servers:  # one chat server per window, started once and kept for the run
                 servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
+                sampler.window_start(w, servers[w].pids[1])
             key = keys[(q, m, w, a)]
             result = run_one(ctx, key, q, m, w, a, servers[w])
+            sampler.after_question(w, servers[w].pids[1])
             if result is None:
                 print(f"{q.id} mode {m} window {w} {a}: DROPPED after {ATTEMPTS} failed attempts (see failed/)", flush=True)
                 continue

@@ -103,6 +103,20 @@ class ResultStore:
             atomic_write(path, json.dumps({"config_hash": digest, "config": config}, indent=1, sort_keys=True))
         return digest
 
+    def update_run(self, where: list[str], value: object) -> None:
+        """Set `run.json[where[0]][where[1]]... = value` (the run-level notes the sampler writes: memory per window), atomically; the config hash is untouched."""
+        path = self.work / "run.json"
+        document: dict[str, object] = parse_object(path.read_text(encoding="utf-8"), str(path)) if path.is_file() else {}
+        node = document
+        for name in where[:-1]:
+            child = node.get(name)
+            if not isinstance(child, dict):
+                child = {}
+                node[name] = child
+            node = child
+        node[where[-1]] = value
+        atomic_write(path, json.dumps(document, indent=1, sort_keys=True))
+
     def path(self, key: Key) -> Path:
         return self.work / key.relative()
 
