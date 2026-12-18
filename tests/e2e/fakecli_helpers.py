@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +31,8 @@ def write_questions(folder: Path, raws: list[dict[str, object]]) -> Path:
 
 
 def drive(tmp: Path, questions: Path, *extra: str, work: str = "work") -> int:
+    os.environ["FAKE_CLI_REGISTRY"] = str(tmp / "registry")
+    os.environ["FAKE_CLI_LOG"] = str(tmp / "cli.log")
     script = write_script(tmp)
     return run.main(["--cli", str(FAKE_CLI), "--node", sys.executable, "--work", str(tmp / work), "--questions", str(questions), "--servers", "fake",
                      "--script", str(script), *extra])
@@ -37,3 +40,13 @@ def drive(tmp: Path, questions: Path, *extra: str, work: str = "work") -> int:
 
 def result(work: Path, qid: str, mode: int = 1, window: int = 4096, arm: str = "margin") -> dict[str, object]:
     return ResultStore(work).read(Key(qid, mode, window, arm, False))
+
+
+def cli_log(tmp: Path) -> list[dict[str, object]]:
+    """Every command the fake margin-cli ran, in order (`command` and `store`)."""
+    path = tmp / "cli.log"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+
+def commands(tmp: Path, name: str) -> int:
+    return sum(1 for entry in cli_log(tmp) if entry["command"] == name)

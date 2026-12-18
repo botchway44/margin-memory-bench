@@ -76,7 +76,7 @@ def test_one_question_dry_run_gives_the_scripted_answer(cli: Path, tmp_path: Pat
     commands = got["commands"]
     assert isinstance(commands, list)
     names = [c[2] for c in commands[1:]]
-    assert names == (["ingest", "ask"] if mode == 1 else ["seed", "ingest", "ingest", "ingest", "ask"])
+    assert names == (["ingest", "snapshot", "stack", "ask"] if mode == 1 else ["seed", "ingest", "ingest", "ingest", "snapshot", "stack", "ask"])  # the feed's stack is commands[0]
     ask = commands[-1]
     assert "--no-cwd" in ask and ask[ask.index("--date") + 1] == "2024/03/02 (Sat) 10:00" and ask[ask.index("--conv") + 1] == (feed.neutral_tag("q2", "memory") if mode == 1 else feed.neutral_tag("q2", "memory") + "-q")
     # background jobs off: the stack got no --model, so the store's model gate is never free
@@ -90,13 +90,11 @@ def test_one_question_dry_run_gives_the_scripted_answer(cli: Path, tmp_path: Pat
     assert "Session date" not in json.dumps(asked)
 
 
-def test_background_jobs_on_passes_the_model_to_the_stack_and_is_recorded(cli: Path, tmp_path: Path) -> None:
+def test_background_jobs_on_is_refused_because_the_feed_runs_without_the_chat_model(cli: Path, tmp_path: Path) -> None:
     work = tmp_path / "work"
     script = write_script(tmp_path)
-    assert run.main(args(cli, work, script, TINY, "--mode", "1", "--window", "4096", "--ids", "q3", "--background-jobs", "on")) == 0
-    got = result(work, "q3", 1, 4096, background=True)
-    commands = got["commands"]
-    assert isinstance(commands, list) and "--model" in commands[0] and got["background_jobs"] is True and got["answer"] == "Porto and Faro"
+    with pytest.raises(SystemExit, match="feed phase runs the summary model alone"):
+        run.main(args(cli, work, script, TINY, "--mode", "1", "--window", "4096", "--ids", "q3", "--background-jobs", "on"))
     assert leftovers(work) == []
 
 

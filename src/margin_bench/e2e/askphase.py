@@ -1,0 +1,119 @@
+"""The ASK phase: one question, one arm, asked against a COPY of the fed store (`margin-cli snapshot`), with the chat model running (docs/plans/longmemeval-adapter.md 2a, 2c, 4).
+
+For each arm the fed folder is copied (the copy is hashed, so two arms of one feed are shown to read byte-identical stores), a `stack --data-dir <copy>` is started, `ask` runs in
+the question chat with `--no-cwd`, `--date <question date>`, temperature 0 and a fixed seed through `--settings`, requests dumped, and the events become one Result. The copy is removed
+afterwards; the fed folder is never touched. Every child is started through the ProcessManager and stopped by PID in a `finally`. The hybrid arm's `ask` talks to a proxy in front of
+the copy (hybrid.py); the other arms talk to the store directly.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+from margin_bench.retrieval.longmemeval import Question
+
+from . import arms as armsmod
+from . import evidence as evidencemod
+from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
+from .feedphase import FeedJob
+from .hybrid import Hybrid
+from .jsonx import get_int, get_str
+from .redact import portable_argv
+from .results import SCHEMA, Key, Result
+from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
+from .servers import Servers
+from .storehash import dir_sha256
+
+SETTINGS = {"temperature": 0, "customJson": json.dumps({"seed": TEMPERATURE_SEED})}
+
+
+def _snapshot(ctx: Context, cli: MarginCli, source: Path, copy: Path) -> CliRun:
+    shutil.rmtree(copy, ignore_errors=True)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    run = cli.run("snapshot", ["--data-dir", str(source), "--to", str(copy)])
+    if run.exit_code != 0:
+        raise FeedFailed(f"margin-cli snapshot exited {run.exit_code}: {run.stderr.strip()[-400:]}")
+    return run
+
+
+def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, servers: Servers) -> Result:
+    question, mode, window = job.question, job.mode, job.window
+    key = Key(question.id, mode, window, arm, ctx.background_jobs)
+    built = job.built
+    (ctx.work / "bench-settings.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
+    scratch = ctx.work / "scratch" / f"ask-{job.ident}-{armsmod.ARMS.index(arm)}"
+    cwd = scratch / "cwd"
+    cwd.mkdir(parents=True, exist_ok=True)
+    copy = scratch / "store"
+    cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, ctx.cli.env, ctx.cli.timeout)
+    run_start = datetime.now(UTC).isoformat(timespec="seconds")
+    snap = _snapshot(ctx, cli, ctx.work / "stores" / job.ident, copy)
+    snapshot_sha = dir_sha256(copy)
+    stack = cli.start_stack(servers.summary_url, None, ctx.repo, extra=["--data-dir", str(copy)])
+    retrieval: dict[str, object] = {"active": "fts5"}
+    dump = scratch / "requests"
+    try:
+        with contextlib.ExitStack() as hold:
+            ask_url = stack.url
+            embedding = ctx.embedding
+            hybrid: Hybrid | None = None
+            if arm == "hybrid":  # `ask` talks to the proxy; the feed went straight to the store (it ranks nothing)
+                if embedding is None:
+                    raise FeedFailed("the hybrid arm needs an embedding model (run.py starts one)")
+                hybrid = hold.enter_context(Hybrid(stack.url, embedding.dense))
+                hybrid.index_store()
+                ask_url = hybrid.url
+            asked = cli.run("ask", ["--store", ask_url, "--model", servers.chat_url, "--conv", built.question_chat, "--question", question.text,
+                                    "--date", question.date, "--window", str(window), "--threshold", str(THRESHOLD), "--no-cwd",
+                                    "--settings", str(ctx.work / "bench-settings.json"), "--dump-requests", str(dump), *armsmod.ask_flags(arm), *workspace_flag(ctx, built)])
+            if hybrid is not None and embedding is not None:
+                retrieval = {"active": "hybrid", "embedding_model": embedding.model, "embedding_sha256": embedding.sha256, "fusion": "RRF k=60, first 50 of each", **hybrid.report()}
+    finally:
+        cli.stop_stack(stack)
+    answers = asked.of_kind("answer")
+    if asked.exit_code not in (0, 5) or not answers:
+        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event"), asked.exit_code, asked.stderr)
+    result = _result(ctx, key, question, job, fed, arm, asked, snap, snapshot_sha, stack.argv, run_start, retrieval, dump)
+    shutil.rmtree(scratch / "store", ignore_errors=True)
+    ctx.store.write(key, result)
+    return result
+
+
+def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[str, object], arm: str, asked: CliRun, snap: CliRun, snapshot_sha: str,
+            stack_argv: tuple[str, ...], run_start: str, retrieval: dict[str, object], dump: Path) -> Result:
+    end = (asked.of_kind("run_end") or [{}])[-1]
+    answer_event = asked.of_kind("answer")[-1]
+    compactions_raw = fed.get("compactions")
+    feed_compactions = [as_dict_row(c) for c in compactions_raw] if isinstance(compactions_raw, list) else []
+    failed = get_int(fed, "compaction_failed") + sum(get_int(e, "compactionFailed") for e in asked.of_kind("run_end"))
+    seen = evidencemod.measure(question, dump)
+    versions = {**ctx.versions, "cli_run_start": (asked.run_start() or {}).get("versions"), "background_jobs": ctx.background_jobs}
+    if arm in armsmod.MEMORY_ARMS:
+        versions["retrieval"] = retrieval
+    feed_commands = fed.get("commands")
+    feed_retries = fed.get("retries")
+    ignored = fed.get("settings_ignored")
+    names = fed.get("names")
+    padded = fed.get("padded")
+    return Result(
+        schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=run_start, qid=question.id, qtype=question.type, abstention=question.abstention,
+        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"),
+        cli_exit_code=asked.exit_code, tool_calls=tool_calls_of([asked]), compactions=[*feed_compactions, *compactions_of("ask", asked)], compaction_failed=failed,
+        feed_events=get_int(fed, "feed_events"), padded_turns=[str(p) for p in padded] if isinstance(padded, list) else [], prompt_n=get_int(answer_event, "promptN"),
+        predicted_n=get_int(answer_event, "predictedN"), request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],
+        commands=[[str(w) for w in c] if isinstance(c, list) else [] for c in feed_commands] + [portable_argv(argv, ctx.work, ctx.repo) for argv in [snap.argv, stack_argv, asked.argv]]
+        if isinstance(feed_commands, list) else [], ms={"feed": get_int(fed, "ms_feed"), "ask": asked.ms, "snapshot": snap.ms}, versions=versions,
+        notes=armsmod.notes_for(question, job.window, arm) + ([f"the feed is shared with the other memory arm (feed group {job.group})"] if job.group == "memory" else []),
+        evidence_live_at_question=seen.live, evidence_tool=seen.tool, retries=[str(r) for r in feed_retries] if isinstance(feed_retries, list) else [],
+        settings_ignored=[{str(k): v for k, v in i.items()} for i in ignored if isinstance(i, dict)] + [{k: v for k, v in e.items() if k != "event"} for e in asked.of_kind("setting_ignored")]
+        if isinstance(ignored, list) else [], feed_names={str(k): str(v) for k, v in names.items()} if isinstance(names, dict) else {},
+        snapshot_sha256=snapshot_sha, fed_store_sha256=get_str(fed, "fed_store_sha256"),
+    )
+
+
+def as_dict_row(value: object) -> dict[str, object]:
+    return {str(k): v for k, v in value.items()} if isinstance(value, dict) else {}

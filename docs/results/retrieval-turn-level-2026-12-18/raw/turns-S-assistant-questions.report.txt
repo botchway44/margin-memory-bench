@@ -1,0 +1,77 @@
+margin_repo_commit: a48b312969134df6fc350b01584358fd66262add
+margin_cli_version: not used
+  450 questions
+  475 questions
+  500 questions
+
+== pages FTS5 (user and assistant columns) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.902/0.902/0.852  0.961/0.961/0.873
+ALL scored                   51  0.902/0.902/0.852  0.961/0.961/0.873
+by k: k=1: 0.608/0.608  k=3: 0.863/0.863  k=5: 0.902/0.902  k=8: 0.961/0.961  k=10: 0.961/0.961  k=30: 0.961/0.961  k=50: 0.961/0.961
+
+== pages FTS5 (user and assistant columns) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  1.000/1.000/1.000  1.000/1.000/1.000
+ALL scored                   51  1.000/1.000/1.000  1.000/1.000/1.000
+by k: k=1: 0.922/0.922  k=3: 1.000/1.000  k=5: 1.000/1.000  k=8: 1.000/1.000  k=10: 1.000/1.000  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages FTS5 (user column only) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.706/0.706/0.631  0.804/0.804/0.666
+ALL scored                   51  0.706/0.706/0.631  0.804/0.804/0.666
+by k: k=1: 0.471/0.471  k=3: 0.588/0.588  k=5: 0.706/0.706  k=8: 0.784/0.784  k=10: 0.804/0.804  k=30: 0.843/0.843  k=50: 0.843/0.843
+
+== pages FTS5 (user column only) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.941/0.941/0.912  0.941/0.941/0.912
+ALL scored                   51  0.941/0.941/0.912  0.941/0.941/0.912
+by k: k=1: 0.863/0.863  k=3: 0.941/0.941  k=5: 0.941/0.941  k=8: 0.941/0.941  k=10: 0.941/0.941  k=30: 0.961/0.961  k=50: 1.000/1.000
+
+== pages dense (bge-small, user part) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.843/0.843/0.760  0.882/0.882/0.775
+ALL scored                   51  0.843/0.843/0.760  0.882/0.882/0.775
+by k: k=1: 0.569/0.569  k=3: 0.784/0.784  k=5: 0.843/0.843  k=8: 0.882/0.882  k=10: 0.882/0.882  k=30: 0.922/0.922  k=50: 0.922/0.922
+
+== pages dense (bge-small, user part) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.941/0.941/0.930  0.961/0.961/0.937
+ALL scored                   51  0.941/0.941/0.930  0.961/0.961/0.937
+by k: k=1: 0.882/0.882  k=3: 0.922/0.922  k=5: 0.941/0.941  k=8: 0.961/0.961  k=10: 0.961/0.961  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages dense (bge-small, user and assistant) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.980/0.980/0.956  1.000/1.000/0.963
+ALL scored                   51  0.980/0.980/0.956  1.000/1.000/0.963
+by k: k=1: 0.765/0.765  k=3: 0.961/0.961  k=5: 0.980/0.980  k=8: 1.000/1.000  k=10: 1.000/1.000  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages dense (bge-small, user and assistant) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  1.000/1.000/1.000  1.000/1.000/1.000
+ALL scored                   51  1.000/1.000/1.000  1.000/1.000/1.000
+by k: k=1: 0.980/0.980  k=3: 1.000/1.000  k=5: 1.000/1.000  k=8: 1.000/1.000  k=10: 1.000/1.000  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user part)) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.843/0.843/0.789  0.882/0.882/0.803
+ALL scored                   51  0.843/0.843/0.789  0.882/0.882/0.803
+by k: k=1: 0.627/0.627  k=3: 0.824/0.824  k=5: 0.843/0.843  k=8: 0.882/0.882  k=10: 0.882/0.882  k=30: 0.980/0.980  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user part)) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.980/0.980/0.971  0.980/0.980/0.971
+ALL scored                   51  0.980/0.980/0.971  0.980/0.980/0.971
+by k: k=1: 0.961/0.961  k=3: 0.961/0.961  k=5: 0.980/0.980  k=8: 0.980/0.980  k=10: 0.980/0.980  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  0.941/0.941/0.914  0.961/0.961/0.922
+ALL scored                   51  0.941/0.941/0.914  0.961/0.961/0.922
+by k: k=1: 0.745/0.745  k=3: 0.902/0.902  k=5: 0.941/0.941  k=8: 0.961/0.961  k=10: 0.961/0.961  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+single-session-assistant     51  1.000/1.000/1.000  1.000/1.000/1.000
+ALL scored                   51  1.000/1.000/1.000  1.000/1.000/1.000
+by k: k=1: 1.000/1.000  k=3: 1.000/1.000  k=5: 1.000/1.000  k=8: 1.000/1.000  k=10: 1.000/1.000  k=30: 1.000/1.000  k=50: 1.000/1.000

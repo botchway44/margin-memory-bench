@@ -20,16 +20,17 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import memcheck, paper, provenance
+from . import memcheck, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
-from .jsonx import as_list, as_str, parse_object
+from .jsonx import as_list, as_str, get_str, parse_object
+from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
-from .results import Key, Result, ResultStore
-from .runner import ATTEMPTS, Context, cli_commit, guarded, run_question
+from .results import Key, ResultStore
+from .runner import Context, cli_commit
 from .sampler import Sampler
-from .servers import Servers, ServerSpec, start_servers
+from .servers import ServerSpec
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -54,6 +55,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
+    p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
+    p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question order; repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
@@ -90,12 +93,6 @@ def install_signal_handlers() -> None:
         signal.signal(number, _terminate)
 
 
-def run_one(ctx: Context, key: Key, q: Question, mode: int, window: int, arm: str, servers: Servers) -> Result | None:
-    if arm == "paper-oracle":
-        return guarded(ctx, key, lambda: paper.run_question(ctx, q, window, servers))
-    return run_question(ctx, q, mode, window, arm, servers)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     arms: list[str] = args.arm or ["margin"]
@@ -107,11 +104,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     background = args.background_jobs == "on"
     ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
     questions = selected(load(args.questions), ids)
+    if args.order == "reverse":
+        questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
-    dropped = [t for t in plan if not args.retry_failed and store.dropped(keys[t])]
+    gone: set[str] = set() if args.retry_failed else {get_str(record, "qid") for _, record in store.failed_records()}  # dropped from ALL arms
+    dropped = [t for t in plan if t[0].id in gone and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if args.dry_run:
@@ -119,11 +119,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
     spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl)
-    if spec.kind == "real":
-        try:
-            memcheck.preflight([spec.qwen, spec.summary_model], margin_bytes=int(args.memory_margin_gb * memcheck.GB), swap_percent=args.swap_limit_percent, skip=args.skip_memcheck)
-        except memcheck.MemoryRefused as error:
-            raise SystemExit(f"memory pre-flight refused: {error}") from error
+    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck)
+    if args.background_jobs == "on":
+        raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
     cache = args.work / "sha256-cache.json"
     inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
@@ -135,7 +133,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, **inputs}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, **inputs}
     digest = store.check_config(config)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
@@ -143,21 +141,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     install_signal_handlers()
     with ProcessManager(args.work / "logs" / run_id) as procs:
-        embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo else None  # one CPU embedding server for the whole run
+        embedding: Embedding | None = start_embedding(procs, args.work) if "hybrid" in arms and todo and args.phase != "feed" else None  # one CPU embedding server for the ask phases
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
-        servers: dict[int, Servers] = {}
-        sampler = Sampler(store)
-        for q, m, w, a in todo:
-            if w not in servers:  # one chat server per window, started once and kept for the run
-                servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
-                sampler.window_start(w, servers[w].pids[1])
-            key = keys[(q, m, w, a)]
-            result = run_one(ctx, key, q, m, w, a, servers[w])
-            sampler.after_question(w, servers[w].pids[1])
-            if result is None:
-                print(f"{q.id} mode {m} window {w} {a}: DROPPED after {ATTEMPTS} failed attempts (see failed/)", flush=True)
-                continue
-            print(f"{q.id} mode {m} window {w} {a}: exit {result.exit}, {len(result.compactions)} compaction(s), answer {result.answer[:60]!r}", flush=True)
+        sampler, state = Sampler(store), RunState(dropped=gone)
+        for window in args.window:
+            log_dir = args.work / "logs" / run_id / f"servers-{window}"
+            if args.phase in ("feed", "both"):
+                run_feed_phase(ctx, spec, window, todo, state, mem, log_dir)
+            if args.phase in ("ask", "both"):
+                run_ask_phase(ctx, spec, window, todo, state, mem, sampler, log_dir)
+    if state.waiting:
+        print(f"{state.waiting} run(s) wait for their feed: run --phase feed first", flush=True)
     return 0
 
 

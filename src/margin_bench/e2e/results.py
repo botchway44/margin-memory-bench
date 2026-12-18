@@ -72,6 +72,8 @@ class Result:
     evidence_tool: str | None = None
     settings_ignored: list[dict[str, object]] = field(default_factory=list)  # the CLI's `setting_ignored` events: they show whether temperature and seed were applied
     feed_names: dict[str, str] = field(default_factory=dict)  # neutral tag, chat and project names the model saw (they carry no question id and no arm name)
+    snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)
+    fed_store_sha256: str = ""  # hash of the fed folder itself, after the feed
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 

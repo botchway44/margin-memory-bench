@@ -1,22 +1,28 @@
 """A stand-in for margin-cli, run as `python fake_cli.py <command> ...` (the tests pass `--node <python> --cli <this file>`). No node, no model, no network.
 
-It models what the adapter relies on and nothing else: a throwaway store kept in `<cwd>/fake-store-<port>.json`, the chats `seed`/`ingest` make (a chat that does not
-exist yet lands in `--workspace NAME`, or is loose; an existing chat stays where it is), and an `ask` whose `search_chats` looks ONLY inside the asking chat's own
-workspace (a loose chat sees only itself), as the real store does. The answer is `found: <message>` when a message in scope holds the word `needle`, else `not found`.
+It models what the adapter relies on and nothing else. `stack [--data-dir D] [--keep]` makes a throwaway store (the chats live in `D/store.json`; the port is registered
+under $FAKE_CLI_REGISTRY so the later commands, which get only `--store URL`, find D). `seed` and `ingest` make chats (a chat that does not exist yet lands in `--workspace NAME`,
+or is loose; an existing chat stays where it is). `snapshot --data-dir SRC --to DST` copies a STOPPED store (refuses a live one or a DST that is not empty). `ask` looks for the word
+`needle` with a `search_chats` that sees ONLY the asking chat's own workspace (a loose chat sees only itself), as the real store does; the answer is `found: <message>` or `not found`.
 
-Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path to a file holding a count; while it is above 0 an `ask` whose question holds `FAILME` uses one up and exits 1 with 'error: Compute error' and no answer.
-FAKE_CLI_NO_ANSWER_EXIT0 = 1: an `ask` of a `FAILME` question exits 0 but prints no answer event. FAKE_CLI_IGNORED = 1: `ask` prints a `setting_ignored` event.
+Every command is appended to $FAKE_CLI_LOG (one JSON line: command and store folder) when that is set.
+Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path to a file holding a count; while it is above 0 an `ask` whose question holds `FAILME` uses one up and exits 1 with
+'error: Compute error' and no answer. FAKE_CLI_NO_ANSWER_EXIT0 = 1 makes that failure exit 0 with no answer event. FAKE_CLI_IGNORED = 1: `ask` prints a `setting_ignored` event.
+FAKE_CLI_FAIL_INGEST = a path to a count file: while above 0 an `ingest` uses one up and exits 1.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
 import time
 from pathlib import Path
+
+MARKER = ".margin-cli-data"
 
 
 def say(event: dict[str, object]) -> None:
@@ -28,28 +34,79 @@ def option(args: list[str], name: str, default: str = "") -> str:
     return args[args.index(name) + 1] if name in args else default
 
 
-def store_file(url: str) -> Path:
-    return Path.cwd() / f"fake-store-{url.rsplit(':', 1)[1].strip('/')}.json"
+def registry() -> Path:
+    folder = Path(os.environ.get("FAKE_CLI_REGISTRY") or (Path(os.environ.get("TMPDIR", "/tmp")) / "fake-cli-registry"))
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
-def load(url: str) -> dict[str, dict[str, object]]:
-    path = store_file(url)
+def log(command: str, folder: Path | None) -> None:
+    path = os.environ.get("FAKE_CLI_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"command": command, "store": str(folder) if folder else None}) + "\n")
+
+
+def store_dir(url: str) -> Path:
+    return Path((registry() / f"port-{url.rsplit(':', 1)[1].strip('/')}").read_text(encoding="utf-8"))
+
+
+def load(folder: Path) -> dict[str, dict[str, object]]:
+    path = folder / "store.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
-def save(url: str, chats: dict[str, dict[str, object]]) -> None:
-    store_file(url).write_text(json.dumps(chats), encoding="utf-8")
+def save(folder: Path, chats: dict[str, dict[str, object]]) -> None:
+    (folder / "store.json").write_text(json.dumps(chats), encoding="utf-8")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def stack(args: list[str]) -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-    say({"event": "info", "data": {"url": url, "dataDir": str(Path.cwd() / f"fake-data-{port}"), "pid": os.getpid()}})
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    folder = Path(option(args, "--data-dir") or Path.cwd() / f"fake-data-{port}")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MARKER).write_text("fake", encoding="utf-8")
+    (folder / "stack.pid").write_text(str(os.getpid()), encoding="utf-8")
+    (registry() / f"port-{port}").write_text(str(folder), encoding="utf-8")
+    log("stack", folder)
+    say({"event": "info", "data": {"url": f"http://127.0.0.1:{port}", "dataDir": str(folder), "pid": os.getpid()}})
+
+    def stop(*_: object) -> None:
+        (folder / "stack.pid").unlink(missing_ok=True)
+        if "--keep" not in args and not option(args, "--data-dir"):
+            shutil.rmtree(folder, ignore_errors=True)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     while True:
         time.sleep(0.2)
+
+
+def snapshot(args: list[str]) -> int:
+    src, dst = Path(option(args, "--data-dir")), Path(option(args, "--to"))
+    log("snapshot", src)
+    pid_file = src / "stack.pid"
+    if pid_file.is_file() and alive(int(pid_file.read_text(encoding="utf-8") or "0")):
+        sys.stderr.write("refused: a store holds the source folder\n")
+        return 4
+    if not (src / MARKER).is_file() or (dst.exists() and any(dst.iterdir())):
+        sys.stderr.write("refused: no marker in the source, or the destination is not empty\n")
+        return 4
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    (dst / "stack.pid").unlink(missing_ok=True)
+    say({"event": "info", "snapshot": str(dst)})
+    return 0
 
 
 def chat_messages(chats: dict[str, dict[str, object]], conv: str) -> list[str]:
@@ -58,32 +115,20 @@ def chat_messages(chats: dict[str, dict[str, object]], conv: str) -> list[str]:
 
 
 def seed(args: list[str]) -> int:
-    url = option(args, "--store")
-    chats = load(url)
+    folder = store_dir(option(args, "--store"))
+    log("seed", folder)
+    chats = load(folder)
     for line in Path(option(args, "--file")).read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
         chats.setdefault(row["id"], {"workspace": row.get("workspace"), "messages": []})
-    save(url, chats)
+    save(folder, chats)
     say({"event": "info", "seeded": len(chats)})
     return 0
 
 
-def ingest(args: list[str]) -> int:
-    url, conv = option(args, "--store"), option(args, "--conv")
-    chats = load(url)
-    chat = chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": []})
-    messages = chat["messages"]
-    assert isinstance(messages, list)
-    for line in Path(option(args, "--file")).read_text(encoding="utf-8").splitlines():
-        messages.append(json.loads(line)["content"])
-    save(url, chats)
-    say({"event": "run_end", "exit": "complete", "compactionFailed": 0})
-    return 0
-
-
-def should_fail() -> bool:
-    """FAKE_CLI_FAIL_FILE names a file holding a count: while it is above 0 each FAILME ask uses one up and fails."""
-    path = os.environ.get("FAKE_CLI_FAIL_FILE")
+def spend(variable: str) -> bool:
+    """The environment variable names a file holding a count: while it is above 0, use one up and return True."""
+    path = os.environ.get(variable)
     if not path or not Path(path).is_file():
         return False
     left = int(Path(path).read_text(encoding="utf-8").strip() or "0")
@@ -93,15 +138,33 @@ def should_fail() -> bool:
     return True
 
 
+def ingest(args: list[str]) -> int:
+    folder, conv = store_dir(option(args, "--store")), option(args, "--conv")
+    log("ingest", folder)
+    if spend("FAKE_CLI_FAIL_INGEST"):
+        sys.stderr.write("error: ingest failed\n")
+        return 1
+    chats = load(folder)
+    chat = chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": []})
+    messages = chat["messages"]
+    assert isinstance(messages, list)
+    for line in Path(option(args, "--file")).read_text(encoding="utf-8").splitlines():
+        messages.append(json.loads(line)["content"])
+    save(folder, chats)
+    say({"event": "run_end", "exit": "complete", "compactionFailed": 0})
+    return 0
+
+
 def ask(args: list[str]) -> int:
-    url, conv, question = option(args, "--store"), option(args, "--conv"), option(args, "--question")
-    chats = load(url)
+    folder, conv, question = store_dir(option(args, "--store")), option(args, "--conv"), option(args, "--question")
+    log("ask", folder)
+    chats = load(folder)
     chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": []})
-    save(url, chats)
+    save(folder, chats)
     say({"event": "run_start", "versions": {"cli": "fake"}})
     if os.environ.get("FAKE_CLI_IGNORED") == "1":
         say({"event": "setting_ignored", "setting": "temperature", "value": 0, "why": "fake"})
-    if "FAILME" in question and should_fail():
+    if "FAILME" in question and spend("FAKE_CLI_FAIL_FILE"):
         if os.environ.get("FAKE_CLI_NO_ANSWER_EXIT0") == "1":
             say({"event": "run_end", "exit": "error", "compactionFailed": 0})
             return 0
@@ -120,7 +183,7 @@ def ask(args: list[str]) -> int:
 
 def main() -> int:
     command, args = sys.argv[1], sys.argv[2:]
-    handlers = {"stack": stack, "seed": seed, "ingest": ingest, "ask": ask}
+    handlers = {"stack": stack, "seed": seed, "ingest": ingest, "ask": ask, "snapshot": snapshot}
     return handlers[command](args)
 
 

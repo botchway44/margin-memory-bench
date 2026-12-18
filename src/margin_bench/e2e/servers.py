@@ -79,24 +79,54 @@ def _start(procs: ProcessManager, name: str, argv: list[str], port: int, timeout
     return child
 
 
-def start_servers(procs: ProcessManager, spec: ServerSpec, window: int, request_log_dir: Path) -> Servers:
-    """Start the summary server and the chat server (context `window`); the caller stops them with the manager."""
-    request_log_dir.mkdir(parents=True, exist_ok=True)
-    summary_port, chat_port = pick_port(), pick_port()
+@dataclass(frozen=True)
+class Server:
+    """One started model server: its URL and the PID the process manager stops it by."""
+
+    url: str
+    pid: int
+    managed: Managed
+
+
+def start_summary_server(procs: ProcessManager, spec: ServerSpec, ngl: int, log_dir: Path) -> Server:
+    """The summary model (gemma) alone. `ngl` 99 puts it on the GPU (the feed phase), 0 on the CPU (the ask phase, beside the chat model)."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    port = pick_port()
     if spec.kind == "fake":
         if spec.script is None:
             raise ValueError("fake servers need a script file")
-        a = _start(procs, f"fake-summary-{summary_port}", fake_argv(summary_port, 32768, spec.script, request_log_dir / "summary-requests.jsonl"), summary_port, 30)
-        b = _start(procs, f"fake-chat-{chat_port}", fake_argv(chat_port, window, spec.script, request_log_dir / "chat-requests.jsonl"), chat_port, 30)
+        child = _start(procs, f"fake-summary-{port}", fake_argv(port, 32768, spec.script, log_dir / "summary-requests.jsonl"), port, 30)
     elif spec.kind == "real":
-        for model in (spec.qwen, spec.summary_model):
-            if not model.is_file():
-                raise FileNotFoundError(f"model file not found: {model}")
-        a = _start(procs, f"summary-{summary_port}", real_summary_argv(spec.summary_model, summary_port, spec.summary_ngl), summary_port, 600)
-        b = _start(procs, f"chat-{chat_port}", real_chat_argv(spec.qwen, chat_port, window), chat_port, 900)
+        if not spec.summary_model.is_file():
+            raise FileNotFoundError(f"model file not found: {spec.summary_model}")
+        child = _start(procs, f"summary-{port}", real_summary_argv(spec.summary_model, port, ngl), port, 600)
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
-    return Servers(f"http://127.0.0.1:{summary_port}", f"http://127.0.0.1:{chat_port}", window, (a.pid, b.pid))
+    return Server(f"http://127.0.0.1:{port}", child.pid, child)
+
+
+def start_chat_server(procs: ProcessManager, spec: ServerSpec, window: int, log_dir: Path) -> Server:
+    """The chat model (Qwen4) alone, context `window`."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    port = pick_port()
+    if spec.kind == "fake":
+        if spec.script is None:
+            raise ValueError("fake servers need a script file")
+        child = _start(procs, f"fake-chat-{port}", fake_argv(port, window, spec.script, log_dir / "chat-requests.jsonl"), port, 30)
+    elif spec.kind == "real":
+        if not spec.qwen.is_file():
+            raise FileNotFoundError(f"model file not found: {spec.qwen}")
+        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window), port, 900)
+    else:
+        raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
+    return Server(f"http://127.0.0.1:{port}", child.pid, child)
+
+
+def start_servers(procs: ProcessManager, spec: ServerSpec, window: int, request_log_dir: Path) -> Servers:
+    """Both servers, summary first (used by the paper arm's test; the run itself starts them phase by phase)."""
+    summary = start_summary_server(procs, spec, spec.summary_ngl, request_log_dir)
+    chat = start_chat_server(procs, spec, window, request_log_dir)
+    return Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
 
 
 def sha256_cached(path: Path, cache: Path) -> str:
