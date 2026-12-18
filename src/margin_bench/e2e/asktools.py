@@ -29,8 +29,30 @@ def check_read_only(llama_tools: Sequence[str], cli_flags: Sequence[str]) -> Non
     bad = [t for t in llama_tools if any(part in t.lower() for part in FORBIDDEN_PARTS)]
     if bad:
         raise ToolsRefused(f"the ask phase must not offer a write or shell tool ({', '.join(bad)}): an ask could write into the shared fed store")
-    if "files-write" in cli_flags:
-        raise ToolsRefused("margin-cli `--tools files-write` is refused: an ask could write into the shared fed store")
+    for group in _tools_groups(cli_flags):
+        if group != "v1":
+            raise ToolsRefused(f"margin-cli `--tools {group or '<missing>'}` is refused: only the read-only `v1` group is allowed (a write or shell tool could change the shared fed store)")
+
+
+def _tools_groups(cli_flags: Sequence[str]) -> list[str]:
+    """Every group named by a `--tools` flag, in either spelling (`--tools A,B` or `--tools=A,B`), lower-cased and split on commas.
+
+    A `--tools` with no value yields one empty group, so it is refused like any other group that is not exactly `v1`.
+    """
+    groups: list[str] = []
+    flags = list(cli_flags)
+    for index, flag in enumerate(flags):
+        if flag == "--tools":
+            value = flags[index + 1] if index + 1 < len(flags) else ""
+        elif flag.startswith("--tools="):
+            value = flag.split("=", 1)[1]
+        else:
+            continue
+        if value.strip():
+            groups.extend(part.strip().lower() for part in value.split(","))
+        else:
+            groups.append("")
+    return groups
 
 
 def record(llama_tools: Sequence[str], arms: Sequence[str]) -> dict[str, object]:

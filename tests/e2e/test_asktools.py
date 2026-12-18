@@ -30,6 +30,30 @@ def test_the_files_write_flag_of_margin_cli_is_refused() -> None:
         asktools.check_read_only(asktools.DEFAULT, ["--tools", "files-write"])
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--tools=files-write"],
+        ["--tools", "v1,files-write"],
+        ["--tools=v1,files-write"],
+        ["--tools", "shell"],
+        ["--tools=shell"],
+        ["--tools", "v1,shell"],
+        ["--tools", "files-write,shell"],
+        ["--tools", "FILES-WRITE"],
+        ["--tools"],
+    ],
+)
+def test_every_spelling_of_a_margin_cli_tools_group_beyond_v1_is_refused(flags: list[str]) -> None:
+    with pytest.raises(asktools.ToolsRefused):
+        asktools.check_read_only(asktools.DEFAULT, flags)
+
+
+@pytest.mark.parametrize("flags", [[], ["--no-search-chats"], ["--tools", "v1"], ["--tools=v1"]])
+def test_the_plain_v1_group_and_unrelated_flags_are_accepted(flags: list[str]) -> None:
+    asktools.check_read_only(asktools.DEFAULT, flags)
+
+
 def test_a_run_with_a_write_tool_refuses_to_start(tmp_path: Path) -> None:
     qs = write_questions(tmp_path, [question("qa")])
     with pytest.raises(SystemExit, match="write_file"):
