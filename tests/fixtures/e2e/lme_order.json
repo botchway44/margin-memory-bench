@@ -1,0 +1,35 @@
+[
+ {
+  "question_id": "o1",
+  "question_type": "multi-session",
+  "question": "What did I say first?",
+  "question_date": "2024/03/01 (Fri) 10:00",
+  "answer": "Early one.",
+  "haystack_session_ids": ["late", "early", "tieZ", "tieB"],
+  "haystack_dates": [
+   "2024/02/01 (Thu) 09:00",
+   "2024/01/01 (Mon) 09:00",
+   "2024/01/05 (Fri) 09:00",
+   "2024/01/05 (Fri) 09:00"
+  ],
+  "answer_session_ids": ["early"],
+  "haystack_sessions": [
+   [
+    {"role": "user", "content": "Late one."},
+    {"role": "assistant", "content": "Late reply."},
+    {"role": "user", "content": "Late follow-up."}
+   ],
+   [
+    {"role": "user", "content": "Early one.", "has_answer": true},
+    {"role": "assistant", "content": "Early reply."}
+   ],
+   [
+    {"role": "user", "content": "Tie A question."}
+   ],
+   [
+    {"role": "user", "content": "Tie B question."},
+    {"role": "assistant", "content": "Tie B reply."}
+   ]
+  ]
+ }
+]
