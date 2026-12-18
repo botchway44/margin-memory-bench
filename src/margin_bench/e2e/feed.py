@@ -85,9 +85,12 @@ class Feed:
             target.write_text(text, encoding="utf-8")
 
 
-def _lines(session: Session, padded: list[str]) -> list[Line]:
-    """The session's turns as (role, content, timestamp) lines in user/assistant pairs, stamped date + k seconds."""
+def _lines(session: Session, padded: list[str], after: int | None = None) -> list[Line]:
+    """The session's turns as (role, content, timestamp) lines in user/assistant pairs, stamped date + k seconds. `after` is the last stamp of the session fed just before
+    in the same chat: a session that starts at the same time as it starts 1 second after that stamp, so the stamps of one chat never run backwards."""
     start = parse_date_ms(session.date)
+    if after is not None and start <= after:
+        start = after + 1000
     out: list[Line] = []
     for k, turn in enumerate(session.turns):
         if turn.role not in ("user", "assistant"):
@@ -119,8 +122,11 @@ def mode1_lines(question: Question) -> tuple[list[Line], list[str]]:
     """Every turn of the haystack as one run of user/assistant lines in date order, and the list of padded turns."""
     padded: list[str] = []
     lines: list[Line] = []
+    previous_start: int | None = None
     for session in in_date_order(question.sessions):
-        lines.extend(_lines(session, padded))
+        start = parse_date_ms(session.date)
+        lines.extend(_lines(session, padded, lines[-1].timestamp if lines and start == previous_start else None))
+        previous_start = start
     return lines, padded
 
 

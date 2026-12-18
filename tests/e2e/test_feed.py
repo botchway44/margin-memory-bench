@@ -108,3 +108,12 @@ def test_an_assistant_turn_with_no_user_turn_before_it_gets_an_empty_user_line_a
     start = feed.parse_date_ms("2024/01/01 (Mon) 09:00")
     assert rows[0]["timestamp"] == start - 500 and rows[1]["timestamp"] == start  # the real turn keeps its date + k seconds
     assert built.padded == ("s1 turn 0 (empty user line added)", "s1 turn 3 (empty user line added)")
+
+
+def test_sessions_that_share_a_start_time_are_stamped_one_after_the_other() -> None:
+    """Tie A ends at 09:00:00.500 (its padded reply); Tie B has the same start time, so it starts 1 s after that (09:00:01.500) instead of counting up from 09:00:00 again."""
+    lines, _ = feed.mode1_lines(load_questions(ORDER)["o1"])
+    stamps = [line.timestamp for line in lines]
+    tie_a_last, tie_b_first = 1704445200500, 1704445201500
+    assert tie_a_last in stamps and stamps[stamps.index(tie_a_last) + 1] == tie_b_first
+    assert stamps == sorted(stamps)
