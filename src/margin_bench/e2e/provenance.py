@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .judge.prompts import COMMIT as LME_COMMIT
 from .judge.prompts import SOURCE_URL
+from .redact import portable
 from .servers import model_files, sha256_cached
 
 LME_SOURCE = f"github.com/xiaowu0162/LongMemEval@{LME_COMMIT} ({SOURCE_URL})"
@@ -32,7 +33,7 @@ def llama_server_info(runner: Runner = run_version, which: Callable[[str], str |
     found = which("llama-server")
     if found is None:
         return {"path": "not found", "version": "not found"}
-    return {"path": str(Path(found).resolve()), "version": runner([found, "--version"])}
+    return {"path": portable(str(Path(found).resolve())), "version": runner([found, "--version"])}
 
 
 def dataset_info(path: Path, cache: Path) -> dict[str, str]:

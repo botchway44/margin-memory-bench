@@ -28,6 +28,7 @@ from .cli import TEMPERATURE_SEED, THRESHOLD, CliOutputError, CliRun, CliTimeout
 from .hybrid import Embedding, Hybrid
 from .jsonx import get_int, get_str
 from .procs import ProcessManager
+from .redact import portable_argv
 from .results import SCHEMA, Key, Result, ResultStore
 from .servers import Servers
 
@@ -209,7 +210,7 @@ def _attempt(ctx: Context, question: Question, mode: int, window: int, arm: str,
         tool_calls=_tool_calls([asked]), compactions=compactions, compaction_failed=failed, feed_events=sum(len(r.events) for r in feed_runs),
         settings_ignored=[{k: v for k, v in e.items() if k != "event"} for run in [*feed_runs, asked] for e in run.of_kind("setting_ignored")], padded_turns=list(built.padded), feed_names=dict(built.names), prompt_n=get_int(answer_event, "promptN"), predicted_n=get_int(answer_event, "predictedN"),
         request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],
-        commands=[list(stack.argv)] + [list(r.argv) for r in [*feed_runs, asked]],
+        commands=[portable_argv(argv, ctx.work, ctx.repo) for argv in [stack.argv, *(r.argv for r in [*feed_runs, asked])]],
         ms={"feed": sum(r.ms for r in feed_runs), "ask": asked.ms}, versions=versions, notes=armsmod.notes_for(question, window, arm),
         evidence_live_at_question=seen.live, evidence_tool=seen.tool,
     )

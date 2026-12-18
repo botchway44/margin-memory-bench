@@ -66,3 +66,13 @@ def test_a_resume_skips_a_dropped_question_and_retry_failed_runs_it_again(tmp_pa
     assert "1 dropped" in capsys.readouterr().out and not (work / key.relative()).exists()
     drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--retry-failed")
     assert (work / key.relative()).is_file() and not ResultStore(work).failed_path(key).exists()
+
+
+def test_the_commands_in_a_result_file_hold_no_machine_path(tmp_path: Path) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
+    commands = result(tmp_path / "work", "qa")["commands"]
+    assert isinstance(commands, list)
+    flat = [word for command in commands for word in command]
+    assert not [w for w in flat if str(tmp_path) in w or str(Path.home()) in w or "/Users/" in w], flat
+    assert any(w.startswith("$WORK/feeds/") for w in flat) and any(w == "$WORK/bench-settings.json" for w in flat) and all(command[0] == "python" or command[0].startswith("python") for command in commands)
