@@ -20,11 +20,13 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import memcheck, provenance
+from . import arms as armsmod
+from . import asktools, memcheck, paths, provenance
+from . import servers as serversmod
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
-from .jsonx import as_list, as_str, get_str, parse_object
+from .jsonx import as_list, as_str, get_int, get_str, parse_object
 from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
 from .results import Key, ResultStore
@@ -52,12 +54,17 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--skip-memcheck", action="store_true", help="start the real servers even when the memory pre-flight refuses")
     p.add_argument("--memory-margin-gb", type=float, default=memcheck.DEFAULT_MARGIN_GB, help="room kept free on top of the model file sizes (default 4)")
     p.add_argument("--swap-limit-percent", type=int, default=memcheck.DEFAULT_SWAP_PERCENT, help="refuse when swap used is above this share of swap total (default 80)")
+    p.add_argument("--skip-swapcheck", action="store_true", help="skip only the swap check (macOS gives swap back slowly), keeping the RAM and GPU checks")
+    p.add_argument("--max-swap-used-gb", type=float, default=memcheck.DEFAULT_MAX_SWAP_USED_GB, help="swap is refused only when used is above BOTH the share below and this many GB (default 8)")
+    p.add_argument("--min-free-disk-gb", type=float, default=memcheck.DEFAULT_MIN_FREE_DISK_GB, help="refuse to start with less free disk than this where --work is (default 50; 0 = no check)")
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
     p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
-    p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question order; repeat 2 of a run uses reverse (recorded in run.json)")
+    p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question AND arm order (reverse: last question first, hybrid before margin); repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
+    p.add_argument("--chat-tools", default=",".join(asktools.DEFAULT), help="the chat model's llama-server tools in the ask phase (default: the plan's three read-only file tools; 'none' offers no file tool). A write or shell tool is refused")
+    p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
@@ -101,29 +108,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit(f"arm {arm!r} is not built yet (built: {ARMS})")
     if inside_repo(args.work):
         raise SystemExit(f"--work {args.work} is inside a git checkout: results, request dumps and stores belong outside the repo")
+    chat_tools = asktools.parse(args.chat_tools)
+    try:
+        asktools.check_read_only(chat_tools, [flag for arm in arms for flag in armsmod.ask_flags(arm)])
+    except asktools.ToolsRefused as error:
+        raise SystemExit(f"refused to start: {error}") from error
+    revealing = paths.revealing_words(args.work)
+    if revealing and not args.allow_revealing_path:
+        raise SystemExit(f"--work {args.work} holds {revealing}: the model reads the fed store's path in its chat text, so it would learn this is a benchmark. Use a neutral folder (for example ~/w/a) or pass --allow-revealing-path")
+    if revealing:
+        print(f"WARNING: --work {args.work} holds {revealing}; the model will read these words in the fed store's path (--allow-revealing-path)", flush=True)
     background = args.background_jobs == "on"
     ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
     questions = selected(load(args.questions), ids)
     if args.order == "reverse":
         questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
+        arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
-    gone: set[str] = set() if args.retry_failed else {get_str(record, "qid") for _, record in store.failed_records()}  # dropped from ALL arms
-    dropped = [t for t in plan if t[0].id in gone and not store.done(keys[t])]
+    gone: set[tuple[str, int, int]] = set() if args.retry_failed else {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in store.failed_records()}  # per (question, mode, window) cell
+    dropped = [t for t in plan if (t[0].id, t[1], t[2]) in gone and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
-    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl)
-    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck)
+    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl, chat_tools=chat_tools)
+    mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck, args.skip_swapcheck, int(args.max_swap_used_gb * memcheck.GB), int(args.min_free_disk_gb * memcheck.GB))
     if args.background_jobs == "on":
         raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
-    cache = args.work / "sha256-cache.json"
+    cache = serversmod.default_hash_cache()  # one cache for every run, outside the work folder (its keys hold absolute paths)
     inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
     if spec.kind == "real":
         models.update({"qwen_sha256": provenance.model_shas(spec.qwen, cache), "summary_sha256": provenance.model_shas(spec.summary_model, cache)})
@@ -133,8 +151,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, **inputs}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **inputs}
     digest = store.check_config(config)
+    store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file

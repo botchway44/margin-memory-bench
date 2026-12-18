@@ -6,6 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from ..arms import REFERENCE_ARMS
+from . import drops
 from .outcomes import ORACLE_WINDOW, Outcome, Outcomes, cell, live_of
 from .stats import MIN_GAP, Interval, bootstrap, recovery, recovery_gap, recovery_point
 
@@ -51,7 +52,15 @@ def t1(outcomes: Outcomes) -> str:
                 continue
             rows.append([LABELS[arm], *cells, ", ".join(f"{window_label(w)}: {frac(outcomes.get(cell(arm, mode, w)))}" for w in extra) or "-"])
         out.append(f"### Mode {mode}\n\n" + md(["arm", *(window_label(w) for w in windows), "other windows"], rows))
+    out.append(dropped_block(outcomes))
     return "\n".join(out)
+
+
+def dropped_block(outcomes: Outcomes) -> str:
+    """The share of questions each arm lost to two failed attempts, beside the accuracies: a failure of the system under test must not be hidden by the common-question rule."""
+    rows = drops.table(outcomes)
+    text = "### Dropped after two failed attempts (share of the questions attempted)\n\n" + (md(["arm", "mode", "window", "dropped"], rows) if rows else "None.\n")
+    return "\n".join([*(f"**{w}**\n" for w in drops.warnings(outcomes)), text])
 
 
 @dataclass(frozen=True)

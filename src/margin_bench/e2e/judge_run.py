@@ -33,6 +33,7 @@ from .judge.client import ChatJudge, JudgeError
 from .judge.judge import JudgeInput, judge_answer
 from .procs import LIVE_PORTS, LivePortRefused, refuse_live_port
 from .results import atomic_write
+from .servers import default_hash_cache
 
 LIVE_EXIT = 4
 
@@ -125,7 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.retry_errors:
         print(f"{clear_errors(args.work)} error verdict(s) cleared", flush=True)
     try:
-        written = judge_pending(args.work, ChatJudge(args.judge_url), questions, provenance.model_shas(args.judge_model, args.work / "sha256-cache.json"))
+        written = judge_pending(args.work, ChatJudge(args.judge_url), questions, provenance.model_shas(args.judge_model, default_hash_cache()))
     except (JudgeError, ShapeError) as error:
         print(f"stopped: {error}; the verdicts written so far stay, run it again to resume")
         return 1

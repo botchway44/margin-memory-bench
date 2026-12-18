@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +32,7 @@ class ServerSpec:
     qwen: Path = DEFAULT_QWEN
     summary_model: Path = DEFAULT_SUMMARY
     summary_ngl: int = 99
+    chat_tools: tuple[str, ...] = ()  # the llama-server tools of the chat model (asktools.DEFAULT unless --chat-tools says otherwise)
 
 
 @dataclass(frozen=True)
@@ -40,12 +43,12 @@ class Servers:
     pids: tuple[int, ...]
 
 
-def real_chat_argv(model: Path, port: int, window: int) -> list[str]:
+def real_chat_argv(model: Path, port: int, window: int, tools: Sequence[str] = ("read_file", "file_glob_search", "grep_search")) -> list[str]:
     """The plan's chat-model flags (section 2a), minus the drafter, the vision file and the host cache, for determinism."""
     return [
         "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", str(window), "-np", "1", "-ngl", "99", "-fa", "on",
         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--jinja", "--no-reasoning-preserve", "--cache-ram", "0",
-        "--tools", "read_file,file_glob_search,grep_search", "--seed", str(SEED),
+        *(["--tools", ",".join(tools)] if tools else []), "--seed", str(SEED),
     ]
 
 
@@ -116,7 +119,7 @@ def start_chat_server(procs: ProcessManager, spec: ServerSpec, window: int, log_
     elif spec.kind == "real":
         if not spec.qwen.is_file():
             raise FileNotFoundError(f"model file not found: {spec.qwen}")
-        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window), port, 900)
+        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window, spec.chat_tools), port, 900)
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
     return Server(f"http://127.0.0.1:{port}", child.pid, child)
@@ -129,8 +132,14 @@ def start_servers(procs: ProcessManager, spec: ServerSpec, window: int, request_
     return Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
 
 
+def default_hash_cache() -> Path:
+    """`~/.cache/margin-bench/hashes.json` (`$MARGIN_BENCH_CACHE_DIR` replaces the folder): one cache for every run, outside every work folder, so no published folder holds a path from it."""
+    folder = Path(os.environ["MARGIN_BENCH_CACHE_DIR"]) if os.environ.get("MARGIN_BENCH_CACHE_DIR") else Path.home() / ".cache" / "margin-bench"
+    return folder / "hashes.json"
+
+
 def sha256_cached(path: Path, cache: Path) -> str:
-    """sha256 of a (large) file, remembered in `cache` by (path, size, mtime) so a 33 GB model is read once."""
+    """sha256 of a (large) file, remembered in `cache` (default_hash_cache) by (path, size, mtime) so a 33 GB model is read once, in any run."""
     stat = path.stat()
     key = f"{path}|{stat.st_size}|{stat.st_mtime_ns}"
     known: dict[str, str] = {}

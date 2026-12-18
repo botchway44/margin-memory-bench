@@ -19,6 +19,7 @@ from .cli import TEMPERATURE_SEED, CliOutputError, CliRun, CliTimeout, Event, Ma
 from .hybrid import Embedding
 from .jsonx import get_int, get_str
 from .procs import ProcessManager
+from .redact import portable
 from .results import Key, Result, ResultStore
 
 SETTINGS = {"temperature": 0, "customJson": json.dumps({"seed": TEMPERATURE_SEED})}
@@ -91,8 +92,10 @@ def workspace_flag(ctx: Context, built: feedmod.Feed) -> list[str]:
     return ["--workspace", built.workspace] if ctx.s5 and built.mode == 2 and built.workspace else []
 
 
-def failure_text(error: Exception) -> str:
-    return f"{type(error).__name__}: {error}"[:600]
+def failure_text(error: Exception, ctx: Context | None = None) -> str:
+    """One line for a file or the console. With `ctx` the work folder, the Margin checkout and the home folder become `$WORK`, `$MARGIN_REPO` and `~` (the real CLI's stderr holds absolute paths)."""
+    text = f"{type(error).__name__}: {error}"
+    return (portable(text, ctx.work, ctx.repo) if ctx else text)[:600]
 
 
 def guarded(ctx: Context, key: Key, attempt: Callable[[], Result]) -> Result | None:
@@ -104,7 +107,7 @@ def guarded(ctx: Context, key: Key, attempt: Callable[[], Result]) -> Result | N
         try:
             result = attempt()
         except (FeedFailed, AskFailed, CliTimeout, CliOutputError, RuntimeError, OSError, ValueError) as error:
-            failures.append(failure_text(error))
+            failures.append(failure_text(error, ctx))
             last = error
             print(f"{key.qid} mode {key.mode} window {key.window} {key.arm}: attempt failed ({failures[-1][:120]})", flush=True)
             continue
@@ -113,7 +116,7 @@ def guarded(ctx: Context, key: Key, attempt: Callable[[], Result]) -> Result | N
             ctx.store.write(key, result)
         return result
     code = last.exit_code if isinstance(last, AskFailed) else -1
-    tail = last.stderr.strip()[-400:] if isinstance(last, AskFailed) else ""
+    tail = portable(last.stderr.strip()[-400:], ctx.work, ctx.repo) if isinstance(last, AskFailed) else ""
     ctx.store.write_failed(key, {"qid": key.qid, "mode": key.mode, "window": key.window, "arm": key.arm, "run_id": ctx.run_id, "cli_exit_code": code, "stderr_tail": tail,
                                  "timestamp": datetime.now(UTC).isoformat(timespec="seconds"), "attempts": failures})
     return None

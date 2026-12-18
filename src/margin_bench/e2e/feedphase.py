@@ -109,7 +109,7 @@ def feed_job(ctx: Context, job: FeedJob, summary_url: str) -> tuple[bool, str]:
         try:
             marker = _attempt(ctx, job, summary_url)
         except (FeedFailed, CliTimeout, CliOutputError, RuntimeError, OSError, ValueError) as error:
-            failures.append(f"feed: {failure_text(error)}")
+            failures.append(f"feed: {failure_text(error, ctx)}")
             print(f"{job.question.id} mode {job.mode} window {job.window} feed {job.group}: attempt failed ({failures[-1][:120]})", flush=True)
             continue
         marker["retries"] = failures

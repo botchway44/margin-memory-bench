@@ -18,6 +18,7 @@ from margin_bench.retrieval.longmemeval import Question
 
 from . import arms as armsmod
 from . import evidence as evidencemod
+from . import paths
 from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
 from .feedphase import FeedJob
 from .hybrid import Hybrid
@@ -26,7 +27,7 @@ from .redact import portable_argv
 from .results import SCHEMA, Key, Result
 from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
 from .servers import Servers
-from .storehash import dir_sha256
+from .storehash import content_sha256
 
 SETTINGS = {"temperature": 0, "customJson": json.dumps({"seed": TEMPERATURE_SEED})}
 
@@ -45,17 +46,19 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     key = Key(question.id, mode, window, arm, ctx.background_jobs)
     built = job.built
     (ctx.work / "bench-settings.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
-    scratch = ctx.work / "scratch" / f"ask-{job.ident}-{armsmod.ARMS.index(arm)}"
+    scratch = ctx.work / "scratch" / f"ask-{job.ident}"  # ONE path per feed: the arms ask it in turn, so the model reads the same path in every arm
+    dump_name = f"req-{armsmod.ARMS.index(arm)}"
     cwd = scratch / "cwd"
     cwd.mkdir(parents=True, exist_ok=True)
     copy = scratch / "store"
     cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, ctx.cli.env, ctx.cli.timeout)
     run_start = datetime.now(UTC).isoformat(timespec="seconds")
     snap = _snapshot(ctx, cli, ctx.work / "stores" / job.ident, copy)
-    snapshot_sha = dir_sha256(copy)
+    snapshot_sha = content_sha256(copy)  # rows, not bytes: a checkpoint can change the file without changing the store
     stack = cli.start_stack(servers.summary_url, None, ctx.repo, extra=["--data-dir", str(copy)])
     retrieval: dict[str, object] = {"active": "fts5"}
-    dump = scratch / "requests"
+    dump = scratch / dump_name
+    shutil.rmtree(dump, ignore_errors=True)
     try:
         with contextlib.ExitStack() as hold:
             ask_url = stack.url
@@ -111,7 +114,7 @@ def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[
         evidence_live_at_question=seen.live, evidence_tool=seen.tool, retries=[str(r) for r in feed_retries] if isinstance(feed_retries, list) else [],
         settings_ignored=[{str(k): v for k, v in i.items()} for i in ignored if isinstance(i, dict)] + [{k: v for k, v in e.items() if k != "event"} for e in asked.of_kind("setting_ignored")]
         if isinstance(ignored, list) else [], feed_names={str(k): str(v) for k, v in names.items()} if isinstance(names, dict) else {},
-        snapshot_sha256=snapshot_sha, fed_store_sha256=get_str(fed, "fed_store_sha256"),
+        request_hashes_normalised=paths.normalised_request_hashes(dump, ctx.work, ctx.repo), snapshot_sha256=snapshot_sha, fed_store_sha256=get_str(fed, "fed_store_sha256"),
     )
 
 

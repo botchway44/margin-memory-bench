@@ -8,11 +8,14 @@ or is loose; an existing chat stays where it is). `snapshot --data-dir SRC --to 
 Every command is appended to $FAKE_CLI_LOG (one JSON line: command and store folder) when that is set.
 Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path to a file holding a count; while it is above 0 an `ask` whose question holds `FAILME` uses one up and exits 1 with
 'error: Compute error' and no answer. FAKE_CLI_NO_ANSWER_EXIT0 = 1 makes that failure exit 0 with no answer event. FAKE_CLI_IGNORED = 1: `ask` prints a `setting_ignored` event.
+FAKE_CLI_ASKED = 1: `ask` appends an `ASKED:` line to its store (the isolation test); every `ask` is logged with the ASKED lines its store already held and the chat's cwd. `ask --dump-requests D` writes request-001.json (the chat's
+feed-time working directory note, as the real one does) and prints a `request` event with its sha256.
 FAKE_CLI_FAIL_INGEST = a path to a count file: while above 0 an `ingest` uses one up and exits 1.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -40,11 +43,11 @@ def registry() -> Path:
     return folder
 
 
-def log(command: str, folder: Path | None) -> None:
+def log(command: str, folder: Path | None, **extra: object) -> None:
     path = os.environ.get("FAKE_CLI_LOG")
     if path:
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"command": command, "store": str(folder) if folder else None}) + "\n")
+            handle.write(json.dumps({"command": command, "store": str(folder) if folder else None, **extra}) + "\n")
 
 
 def store_dir(url: str) -> Path:
@@ -95,7 +98,7 @@ def stack(args: list[str]) -> int:
 
 def snapshot(args: list[str]) -> int:
     src, dst = Path(option(args, "--data-dir")), Path(option(args, "--to"))
-    log("snapshot", src)
+    log("snapshot", src, to=str(dst))
     pid_file = src / "stack.pid"
     if pid_file.is_file() and alive(int(pid_file.read_text(encoding="utf-8") or "0")):
         sys.stderr.write("refused: a store holds the source folder\n")
@@ -142,10 +145,10 @@ def ingest(args: list[str]) -> int:
     folder, conv = store_dir(option(args, "--store")), option(args, "--conv")
     log("ingest", folder)
     if spend("FAKE_CLI_FAIL_INGEST"):
-        sys.stderr.write("error: ingest failed\n")
+        sys.stderr.write(f"error: ingest failed in {folder} (home {Path.home()})\n")
         return 1
     chats = load(folder)
-    chat = chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": []})
+    chat = chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": [], "cwd": f"file://{folder}/work"})  # like the real ingest: the feed-time path
     messages = chat["messages"]
     assert isinstance(messages, list)
     for line in Path(option(args, "--file")).read_text(encoding="utf-8").splitlines():
@@ -157,18 +160,30 @@ def ingest(args: list[str]) -> int:
 
 def ask(args: list[str]) -> int:
     folder, conv, question = store_dir(option(args, "--store")), option(args, "--conv"), option(args, "--question")
-    log("ask", folder)
     chats = load(folder)
+    asked_before = [m for c in chats for m in chat_messages(chats, c) if m.startswith("ASKED:")]
+    log("ask", folder, asked_before=asked_before, cwd=str(chats.get(conv, {}).get("cwd")))
     chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": []})
+    if os.environ.get("FAKE_CLI_ASKED") == "1":  # an ask that writes into its store (the isolation test)
+        written = chats[conv]["messages"]
+        assert isinstance(written, list)
+        written.append(f"ASKED:{question}:{folder}")
     save(folder, chats)
+    dump_to = option(args, "--dump-requests")
+    if dump_to:
+        Path(dump_to).mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"messages": [{"role": "system", "content": f"Set working directory to {chats[conv].get('cwd')}"}, {"role": "user", "content": question}]}, sort_keys=True)
+        Path(dump_to, "request-001.json").write_text(body, encoding="utf-8")
     say({"event": "run_start", "versions": {"cli": "fake"}})
+    if dump_to:
+        say({"event": "request", "sha256": hashlib.sha256(body.encode()).hexdigest()})
     if os.environ.get("FAKE_CLI_IGNORED") == "1":
         say({"event": "setting_ignored", "setting": "temperature", "value": 0, "why": "fake"})
     if "FAILME" in question and spend("FAKE_CLI_FAIL_FILE"):
         if os.environ.get("FAKE_CLI_NO_ANSWER_EXIT0") == "1":
             say({"event": "run_end", "exit": "error", "compactionFailed": 0})
             return 0
-        sys.stderr.write("error: Compute error\n")
+        sys.stderr.write(f"error: Compute error in {folder} (home {Path.home()})\n")
         say({"event": "run_end", "exit": "error", "compactionFailed": 0})
         return 1
     workspace = chats[conv]["workspace"]
