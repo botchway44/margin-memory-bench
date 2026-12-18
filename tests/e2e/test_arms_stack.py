@@ -38,14 +38,21 @@ def cli() -> Path:
     return path
 
 
-def run_arm(cli: Path, tmp_path: Path, arm: str) -> tuple[Path, dict[str, object]]:
-    questions = tmp_path / "q.json"
+def run_arm(cli: Path, neutral_dir: Path, arm: str) -> tuple[Path, dict[str, object]]:
+    questions = neutral_dir / "q.json"
     questions.write_text(json.dumps(compact_raw(31)), encoding="utf-8")
-    work = tmp_path / "work"
-    argv = ["--cli", str(cli), "--work", str(work), "--questions", str(questions), "--servers", "fake", "--script", str(write_script(tmp_path)), "--mode", "1",
+    work = neutral_dir / "work"
+    argv = ["--cli", str(cli), "--work", str(work), "--questions", str(questions), "--servers", "fake", "--script", str(write_script(neutral_dir)), "--mode", "1",
             "--window", str(WINDOW), "--arm", arm]
     assert run.main(argv) == 0
     return work, ResultStore(work).read(Key("cq", 1, WINDOW, arm, False))
+
+
+def fed_turns(work: Path) -> Path:
+    """The one fed chat's turns file: feeds are keyed by a neutral hashed id (`feeds/<id>/turns.jsonl`), the arm's name is not in the path."""
+    found = list((work / "feeds").glob("*/turns.jsonl"))
+    assert len(found) == 1, found
+    return found[0]
 
 
 def offered_tools(work: Path) -> set[str]:
@@ -57,10 +64,10 @@ def offered_tools(work: Path) -> set[str]:
     return names
 
 
-def test_floor_feeds_the_newest_15_pairs_without_compacting_and_offers_no_chat_search(cli: Path, tmp_path: Path) -> None:
-    work, got = run_arm(cli, tmp_path, "floor")
+def test_floor_feeds_the_newest_15_pairs_without_compacting_and_offers_no_chat_search(cli: Path, neutral_dir: Path) -> None:
+    work, got = run_arm(cli, neutral_dir, "floor")
     assert got["arm"] == "floor" and got["answer"] == "Note zero." and got["cli_exit_code"] == 0 and got["compactions"] == [] and got["compaction_failed"] == 0
-    rows = [json.loads(line) for line in (work / "feeds" / "floor" / "mode1" / "w16384" / "cq" / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in fed_turns(work).read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 30 and rows[0]["content"].startswith("user 17") and rows[-2]["content"].startswith("user 31")
     assert got["notes"] == ["floor kept 15 of 31 pairs (newest first, at most 8468 estimated tokens)"]
     commands = got["commands"]
@@ -69,10 +76,10 @@ def test_floor_feeds_the_newest_15_pairs_without_compacting_and_offers_no_chat_s
     assert got["tool_calls"] == []
 
 
-def test_oracle_feeds_only_the_evidence_session_and_keeps_the_normal_tools(cli: Path, tmp_path: Path) -> None:
-    work, got = run_arm(cli, tmp_path, "oracle")
+def test_oracle_feeds_only_the_evidence_session_and_keeps_the_normal_tools(cli: Path, neutral_dir: Path) -> None:
+    work, got = run_arm(cli, neutral_dir, "oracle")
     assert got["arm"] == "oracle" and got["answer"] == "Note zero." and got["compactions"] == []
-    rows = [json.loads(line) for line in (work / "feeds" / "oracle" / "mode1" / "w16384" / "cq" / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in fed_turns(work).read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 2 and rows[0]["content"].startswith("user 1 ")
     assert got["notes"] == ["oracle fed 1 evidence session(s) of 31"]
     commands = got["commands"]

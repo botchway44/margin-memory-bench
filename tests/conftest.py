@@ -3,6 +3,8 @@ Everything else is offline and runs on a clean clone with `uv sync` and `uv run 
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from margin_bench import margin
@@ -15,3 +17,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if "needs_margin" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture
+def neutral_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A fresh folder whose path never names the test: pytest's `tmp_path` carries the test's name ("floor", "oracle", "hybrid"), which the run's revealing-path guard refuses."""
+    return tmp_path_factory.mktemp("w")
