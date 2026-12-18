@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
@@ -131,8 +132,14 @@ def start_servers(procs: ProcessManager, spec: ServerSpec, window: int, request_
     return Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
 
 
+def default_hash_cache() -> Path:
+    """`~/.cache/margin-bench/hashes.json` (`$MARGIN_BENCH_CACHE_DIR` replaces the folder): one cache for every run, outside every work folder, so no published folder holds a path from it."""
+    folder = Path(os.environ["MARGIN_BENCH_CACHE_DIR"]) if os.environ.get("MARGIN_BENCH_CACHE_DIR") else Path.home() / ".cache" / "margin-bench"
+    return folder / "hashes.json"
+
+
 def sha256_cached(path: Path, cache: Path) -> str:
-    """sha256 of a (large) file, remembered in `cache` by (path, size, mtime) so a 33 GB model is read once."""
+    """sha256 of a (large) file, remembered in `cache` (default_hash_cache) by (path, size, mtime) so a 33 GB model is read once, in any run."""
     stat = path.stat()
     key = f"{path}|{stat.st_size}|{stat.st_mtime_ns}"
     known: dict[str, str] = {}

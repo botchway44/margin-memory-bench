@@ -22,6 +22,7 @@ from margin_bench.retrieval.longmemeval import Question, load
 
 from . import arms as armsmod
 from . import asktools, memcheck, paths, provenance
+from . import servers as serversmod
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
@@ -140,7 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.background_jobs == "on":
         raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
-    cache = args.work / "sha256-cache.json"
+    cache = serversmod.default_hash_cache()  # one cache for every run, outside the work folder (its keys hold absolute paths)
     inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
     if spec.kind == "real":
         models.update({"qwen_sha256": provenance.model_shas(spec.qwen, cache), "summary_sha256": provenance.model_shas(spec.summary_model, cache)})

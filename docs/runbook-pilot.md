@@ -125,7 +125,7 @@ uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $I
 
 Add `--dry-run` to any of them first: it lists what would run and starts nothing [checked: the three give 6, 12 and 3 runs, 0 finished]. A killed run is started again with the same command; finished result files are skipped.
 
-Where results land: `<WORK>/results/bg-off/mode<M>/<window>/<arm>/<qid>.r1.json` (one file per answer, written whole), logs in `<WORK>/logs/<run_id>/` (`summary-*.log`, `chat-*.log`, `cli-*.err.log`, per-window `servers-<W>/` holds server logs; `*requests.jsonl` request logs exist only for the FAKE servers, the real ones log to `chat-*.log`/`summary-*.log`), fed stores in `<WORK>/stores/` (kept: they are what a resume asks from), checksums, settings and the memory samples in `<WORK>/run.json` and `sha256-cache.json`. A question that failed twice leaves `<WORK>/failed/...json` and no result.
+Where results land: `<WORK>/results/bg-off/mode<M>/<window>/<arm>/<qid>.r1.json` (one file per answer, written whole), logs in `<WORK>/logs/<run_id>/` (`summary-*.log`, `chat-*.log`, `cli-*.err.log`, per-window `servers-<W>/` holds server logs; `*requests.jsonl` request logs exist only for the FAKE servers, the real ones log to `chat-*.log`/`summary-*.log`), fed stores in `<WORK>/stores/` (kept: they are what a resume asks from), settings and the memory samples in `<WORK>/run.json`. Model and dataset checksums are cached in `~/.cache/margin-bench/hashes.json` (keyed by path, size and mtime; never inside a work folder), so a repeat in a new folder does not read 33 GB again. A question that failed twice leaves `<WORK>/failed/...json` and no result.
 
 **Judge, after both repeats** (the answerers are stopped by then):
 

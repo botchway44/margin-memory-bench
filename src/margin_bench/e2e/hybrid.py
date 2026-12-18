@@ -23,7 +23,7 @@ from .jsonx import get_str
 from .procs import ProcessManager, pick_port, refuse_live_port, wait_http
 from .proxy import Proxy
 from .rerank import HybridRewriter
-from .servers import sha256_cached
+from .servers import default_hash_cache, sha256_cached
 from .storeread import StoreReader
 
 MODEL = "bge-small"
@@ -56,7 +56,7 @@ def start_embedding(procs: ProcessManager, work: Path, binary: str = "llama-serv
     wait_http(f"http://127.0.0.1:{port}/health", 180, child.alive)
     cache = VectorCache(work / "vectors.sqlite")
     dense = CachedDense(Embedder(Client(f"http://127.0.0.1:{port}"), spec, cache))
-    return Embedding(dense, spec.key, sha256_cached(model_file, work / "sha256-cache.json"), child.pid)
+    return Embedding(dense, spec.key, sha256_cached(model_file, default_hash_cache()), child.pid)
 
 
 def port_of(url: str) -> int:
