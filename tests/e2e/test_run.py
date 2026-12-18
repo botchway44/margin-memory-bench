@@ -26,7 +26,7 @@ def fake_result(key: Key, answer: str = "x") -> Result:
 def dry(work: Path, capsys: pytest.CaptureFixture[str], *extra: str) -> str:
     cli = work.parent / "bin.js"
     cli.write_text("", encoding="utf-8")
-    code = run.main(["--cli", str(cli), "--work", str(work), "--questions", str(TINY), "--mode", "1", "--window", "4096", "--dry-run", *extra])
+    code = run.main(["--cli", str(cli), "--work", str(work), "--questions", str(TINY), "--mode", "1", "--window", "4096", "--dry-run", "--allow-revealing-path", *extra])
     assert code == 0
     return capsys.readouterr().out
 
@@ -85,7 +85,7 @@ def test_the_hybrid_arm_is_planned_in_both_modes(tmp_path: Path, capsys: pytest.
 
 
 def plan(tmp_path: Path, capsys: pytest.CaptureFixture[str], *extra: str) -> list[str]:
-    run.main(["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(TINY), "--window", "4096", "--dry-run", *extra])
+    run.main(["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(TINY), "--window", "4096", "--dry-run", "--allow-revealing-path", *extra])
     return capsys.readouterr().out.splitlines()
 
 

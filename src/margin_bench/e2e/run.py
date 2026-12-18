@@ -20,7 +20,7 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import memcheck, provenance
+from . import memcheck, paths, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
@@ -58,6 +58,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
     p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question order; repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
+    p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 
@@ -101,6 +102,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit(f"arm {arm!r} is not built yet (built: {ARMS})")
     if inside_repo(args.work):
         raise SystemExit(f"--work {args.work} is inside a git checkout: results, request dumps and stores belong outside the repo")
+    revealing = paths.revealing_words(args.work)
+    if revealing and not args.allow_revealing_path:
+        raise SystemExit(f"--work {args.work} holds {revealing}: the model reads the fed store's path in its chat text, so it would learn this is a benchmark. Use a neutral folder (for example ~/w/a) or pass --allow-revealing-path")
+    if revealing:
+        print(f"WARNING: --work {args.work} holds {revealing}; the model will read these words in the fed store's path (--allow-revealing-path)", flush=True)
     background = args.background_jobs == "on"
     ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
     questions = selected(load(args.questions), ids)

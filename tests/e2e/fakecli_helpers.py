@@ -30,12 +30,14 @@ def write_questions(folder: Path, raws: list[dict[str, object]]) -> Path:
     return path
 
 
-def drive(tmp: Path, questions: Path, *extra: str, work: str = "work") -> int:
+def drive(tmp: Path, questions: Path, *extra: str, work: str = "work", strict_path: bool = False) -> int:
+    """Run the adapter against the fake CLI. The pytest folder carries the test's name (which may hold 'hybrid' or 'floor'), so the revealing-path guard is switched off
+    unless `strict_path` (the tests of that guard) is set."""
     os.environ["FAKE_CLI_REGISTRY"] = str(tmp / "registry")
     os.environ["FAKE_CLI_LOG"] = str(tmp / "cli.log")
     script = write_script(tmp)
     return run.main(["--cli", str(FAKE_CLI), "--node", sys.executable, "--work", str(tmp / work), "--questions", str(questions), "--servers", "fake",
-                     "--script", str(script), *extra])
+                     "--script", str(script), *([] if strict_path else ["--allow-revealing-path"]), *extra])
 
 
 def result(work: Path, qid: str, mode: int = 1, window: int = 4096, arm: str = "margin") -> dict[str, object]:

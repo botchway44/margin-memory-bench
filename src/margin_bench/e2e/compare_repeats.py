@@ -21,6 +21,7 @@ class Comparison:
     both: int
     answer_equal: int
     hashes_equal: int
+    hashes_equal_normalised: int
     judged_both: int
     flips: int
     only_a: list[str]
@@ -54,6 +55,10 @@ def hashes(result: dict[str, object]) -> list[str]:
     return [str(h) for h in as_list(result.get("request_hashes", []), "request_hashes")]
 
 
+def hashes_normalised(result: dict[str, object]) -> list[str]:
+    return [str(h) for h in as_list(result.get("request_hashes_normalised", []), "request_hashes_normalised")]
+
+
 def official(work: Path, rel: str) -> bool | None:
     path = work / "judged" / rel
     if not path.is_file():
@@ -66,21 +71,24 @@ def official(work: Path, rel: str) -> bool | None:
 def compare(a: Path, b: Path) -> Comparison:
     fa, fb = files(a), files(b)
     shared = sorted(fa.keys() & fb.keys())
-    equal = hashed = judged = flips = 0
+    equal = hashed = normalised = judged = flips = 0
     for rel in shared:
         ra, rb = read(fa[rel]), read(fb[rel])
         equal += ra.get("answer") == rb.get("answer")
         hashed += hashes(ra) == hashes(rb)
+        normalised += bool(hashes_normalised(ra)) and hashes_normalised(ra) == hashes_normalised(rb)
         va, vb = official(a, rel), official(b, rel)
         if va is not None and vb is not None:
             judged += 1
             flips += va != vb
-    return Comparison(len(shared), equal, hashed, judged, flips, sorted(fa.keys() - fb.keys()), sorted(fb.keys() - fa.keys()), order_of(a), order_of(b))
+    return Comparison(len(shared), equal, hashed, normalised, judged, flips, sorted(fa.keys() - fb.keys()), sorted(fb.keys() - fa.keys()), order_of(a), order_of(b))
 
 
 def render(c: Comparison) -> str:
     rate = "not judged" if c.flip_rate is None else f"{c.flips}/{c.judged_both} = {100 * c.flip_rate:.1f}%"
-    lines = [f"{c.both} result file(s) in both runs", f"answers equal: {c.answer_equal}/{c.both}", f"request hashes equal: {c.hashes_equal}/{c.both}", f"verdict flip rate: {rate}",
+    lines = [f"{c.both} result file(s) in both runs", f"answers equal: {c.answer_equal}/{c.both}", f"request hashes equal: {c.hashes_equal}/{c.both}",
+             f"request hashes equal after the work path is normalised: {c.hashes_equal_normalised}/{c.both}"
+             + ("" if c.hashes_equal == c.hashes_equal_normalised else " (the raw hashes differ because the work paths differ: use the SAME neutral path for a byte-identical repeat)"), f"verdict flip rate: {rate}",
              f"question order: A {c.order_a}, B {c.order_b}" + (" (different orders)" if c.order_a != c.order_b else " (SAME order: this is not the reversed repeat)")]
     if c.only_a:
         lines.append(f"only in A ({len(c.only_a)}): " + ", ".join(c.only_a[:10]) + (" ..." if len(c.only_a) > 10 else ""))

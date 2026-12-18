@@ -72,7 +72,7 @@ Disk: the work folder holds request dumps, logs and store copies. At the last ch
 - [ ] Model files present, with their checksums noted (the run records the sha256 of every shard in `run.json`: Qwen4's 3 shards, gemma, bge-small; hashing the 33 GB takes a few minutes the first time and is cached).
 - [ ] `~/margin-bench-data/longmemeval/longmemeval_s_cleaned.json` has sha256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (the subset file's `dataset_sha256`).
 - [ ] The three pilot ids are the ones to run (section 1).
-- [ ] The work folders `~/margin-bench-runs/lme-pilot-a` and `-b` do not exist yet (they must be outside any git checkout; `run.py` refuses otherwise).
+- [ ] The work folders `~/w/a`, `~/w/r1` and `~/w/r2` do not exist yet (outside any git checkout, and with a NEUTRAL path: `run.py` refuses a `--work` path holding margin, bench, lme, pilot, longmemeval, oracle, floor or hybrid, because the store writes its folder into the chat text the model reads).
 - [ ] The owner has read the "how to stop" paragraph (section 7).
 
 ## 4. Prepare the command line tool
@@ -103,12 +103,12 @@ cd <this repo>
 
 ## 5. The commands
 
-`run.py` has no repeat flag; the second repeat is a **second work folder** with the same commands, and the two are compared (section 6). Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
+`run.py` has no repeat flag; the second repeat is the same commands run again in a fresh work folder, and the two are compared (section 6). **Both repeats use the SAME neutral path** (`~/w/a`): the model reads that path, so only the same path gives byte-identical requests. Finish repeat 1, `mv ~/w/a ~/w/r1`, run repeat 2 at `~/w/a`, then `mv ~/w/a ~/w/r2`. (If you must use two different paths, `compare_repeats` also reports the request hashes after the work path is normalised.) Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
 
-Repeat 1 (use `-a`; for repeat 2 run the same block with `-b` and add `--order reverse` to every command: repeat 2 runs the questions last to first):
+Repeat 1 (for repeat 2 run the same block again, after the `mv` above, and add `--order reverse` to every command: repeat 2 runs the questions last to first):
 
 ```bash
-export WORK="$HOME/margin-bench-runs/lme-pilot-a"
+export WORK="$HOME/w/a"
 
 # Group A: Mode 1, 16K
 uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
@@ -141,7 +141,7 @@ uv run python -m margin_bench.e2e.judge_run --work "$WORK" --questions "$LME" --
 kill "$JPID"          # that PID only
 ```
 
-(Do it for `-a` and `-b`.) `judge_run` refuses a URL on a live port (exit 4) [checked by reading the code]. Verdicts go to `<WORK>/judged/...`; the MODEL gives every label (the pre-check is stored beside it as a cross-check, and its disagreements are listed in the report); an unusable reply is an `error` verdict that is counted and left out (`--retry-errors` asks it again). Tables, if wanted: `uv run python -m margin_bench.e2e.report --work "$WORK" --out "$WORK/report"`.
+(Do it for each repeat before moving its folder.) `judge_run` refuses a URL on a live port (exit 4) [checked by reading the code]. Verdicts go to `<WORK>/judged/...`; the MODEL gives every label (the pre-check is stored beside it as a cross-check, and its disagreements are listed in the report); an unusable reply is an `error` verdict that is counted and left out (`--retry-errors` asks it again). Tables, if wanted: `uv run python -m margin_bench.e2e.report --work "$WORK" --out "$WORK/report"`.
 
 ## 6. What to measure, and where to read it
 
@@ -151,14 +151,14 @@ kill "$JPID"          # that PID only
 | Minutes per ask | result file `ms.ask` | per arm and window |
 | Memory high-water mark | `memory.<window>` in `<WORK>/run.json`: the chat server's resident size and swap at the start of the ask phase and after each question, with the peak | read it; `memory_pressure` before and after is still worth a look |
 | `prompt_n` against the CLI's estimate at 16K | result file `prompt_n` (what the server counted) against `compactions[].tokensBefore` and the floor arm's estimate | if `prompt_n` is above the window, 16K overflows: stop and report. Floor's allowance for system text and tools (3,000 tokens) was measured only with the scripted tools |
-| Byte-identity of repeats | `python -m margin_bench.e2e.compare_repeats -a "$HOME/margin-bench-runs/lme-pilot-a" -b "$HOME/margin-bench-runs/lme-pilot-b"` | answer equality, request-hash equality, the verdict flip rate and the two question orders; all 21 pairs equal means one repeat is enough for the full runs |
+| Byte-identity of repeats | `python -m margin_bench.e2e.compare_repeats -a "$HOME/w/r1" -b "$HOME/w/r2"` | answer equality, request-hash equality (raw and after the work path is normalised), the verdict flip rate and the two question orders; all 21 pairs equal means one repeat is enough for the full runs |
 | Judge agreement | every pilot answer, by the owner | `python -m margin_bench.e2e.handlabel export --work "$WORK" --questions "$LME" --out <folder> --all`, fill `labels-template.csv` (save as `labels.csv`), then `report --hand-labels <folder>` |
 | Did `--temp`/`--seed` really apply? | the byte-identity row above | the plan marks this **[not verified]**: the summary server's sampling comes from its flags only |
 
 ## 7. How to stop everything (by PID, never by name)
 
 - Normal end, Ctrl-C or SIGTERM to `run.py`: it stops every server it started, by process group, and exits [checked by reading `procs.py` and `run.py`].
-- If the shell was closed and something is left: list only the pilot's processes, for example `ps -axo pid,command | grep -E "llama-server|margin-cli|chatstore" | grep -E "margin-bench-runs|margin-pilot-cli"`, check each command line shows a pilot port or folder, then `kill <that pid>`. **Never** `pkill` or `killall`, and never touch the process on 8123 or 8124 (the owner's Margin).
+- If the shell was closed and something is left: list only the pilot's processes, for example `ps -axo pid,command | grep -E "llama-server|margin-cli|chatstore" | grep -E "$HOME/w/|margin-pilot-cli"`, check each command line shows a pilot port or folder, then `kill <that pid>`. **Never** `pkill` or `killall`, and never touch the process on 8123 or 8124 (the owner's Margin).
 - The judge: `kill $JPID` (section 5).
 - Afterwards: `git -C <the Margin clone> worktree remove "$HOME/margin-pilot-cli"` when you are done with it.
 
