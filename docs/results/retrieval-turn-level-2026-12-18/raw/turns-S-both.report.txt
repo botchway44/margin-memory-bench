@@ -1,0 +1,85 @@
+margin_repo_commit: a48b312969134df6fc350b01584358fd66262add
+margin_cli_version: not used
+  25 questions
+  50 questions
+  75 questions
+  100 questions
+  125 questions
+  150 questions
+  175 questions
+  200 questions
+  225 questions
+  250 questions
+  275 questions
+  300 questions
+  325 questions
+  350 questions
+  375 questions
+  400 questions
+  425 questions
+
+== pages dense (bge-small, user and assistant) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  0.972/0.597/0.632  0.986/0.861/0.682
+multi-session               121  0.760/0.273/0.402  0.893/0.479/0.477
+single-session-assistant      5  0.800/0.800/0.626  1.000/1.000/0.697
+single-session-preference    30  0.767/0.567/0.579  0.867/0.700/0.618
+single-session-user          64  0.812/0.812/0.775  0.875/0.875/0.799
+temporal-reasoning          127  0.701/0.378/0.439  0.835/0.591/0.504
+ALL scored                  419  0.788/0.470/0.525  0.888/0.661/0.582
+by k: k=1: 0.368/0.105  k=3: 0.680/0.313  k=5: 0.788/0.470  k=8: 0.862/0.613  k=10: 0.888/0.661  k=30: 0.967/0.883  k=50: 0.976/0.938
+
+== pages dense (bge-small, user and assistant) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  1.000/0.972/0.954  1.000/0.986/0.956
+multi-session               121  0.992/0.777/0.847  1.000/0.926/0.873
+single-session-assistant      5  1.000/1.000/1.000  1.000/1.000/1.000
+single-session-preference    30  0.967/0.967/0.950  0.967/0.967/0.950
+single-session-user          64  0.953/0.953/0.929  0.969/0.969/0.934
+temporal-reasoning          127  0.937/0.819/0.824  0.961/0.921/0.845
+ALL scored                  419  0.969/0.866/0.880  0.981/0.945/0.895
+by k: k=1: 0.833/0.234  k=3: 0.938/0.757  k=5: 0.969/0.866  k=8: 0.981/0.938  k=10: 0.981/0.945  k=30: 1.000/1.000  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  1.000/0.833/0.744  1.000/0.958/0.765
+multi-session               121  0.860/0.372/0.501  0.950/0.661/0.580
+single-session-assistant      5  0.800/0.800/0.700  1.000/1.000/0.771
+single-session-preference    30  0.900/0.667/0.675  0.900/0.767/0.691
+single-session-user          64  0.953/0.953/0.883  0.969/0.969/0.889
+temporal-reasoning          127  0.827/0.528/0.565  0.929/0.772/0.629
+ALL scored                  419  0.890/0.613/0.635  0.952/0.804/0.684
+by k: k=1: 0.516/0.150  k=3: 0.778/0.420  k=5: 0.890/0.613  k=8: 0.940/0.747  k=10: 0.952/0.804  k=30: 0.979/0.931  k=50: 0.983/0.964
+
+== pages hybrid (RRF depth 50; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  1.000/1.000/0.982  1.000/1.000/0.982
+multi-session               121  0.992/0.826/0.885  0.992/0.967/0.908
+single-session-assistant      5  1.000/1.000/1.000  1.000/1.000/1.000
+single-session-preference    30  0.933/0.933/0.902  0.933/0.933/0.902
+single-session-user          64  0.969/0.969/0.960  0.984/0.984/0.965
+temporal-reasoning          127  0.953/0.906/0.887  0.976/0.945/0.895
+ALL scored                  419  0.974/0.912/0.916  0.983/0.967/0.926
+by k: k=1: 0.864/0.239  k=3: 0.955/0.807  k=5: 0.974/0.912  k=8: 0.981/0.962  k=10: 0.983/0.967  k=30: 0.995/0.995  k=50: 1.000/1.000
+
+== pages hybrid (RRF depth 8; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [pages]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  0.986/0.819/0.734  1.000/0.958/0.761
+multi-session               121  0.876/0.364/0.510  0.967/0.653/0.591
+single-session-assistant      5  0.800/0.800/0.700  1.000/1.000/0.771
+single-session-preference    30  0.833/0.633/0.632  0.867/0.733/0.652
+single-session-user          64  0.953/0.953/0.909  0.984/0.984/0.921
+temporal-reasoning          127  0.835/0.567/0.580  0.921/0.772/0.638
+ALL scored                  419  0.890/0.618/0.642  0.955/0.802/0.692
+by k: k=1: 0.520/0.150  k=3: 0.792/0.430  k=5: 0.890/0.618  k=8: 0.936/0.754  k=10: 0.955/0.802  k=30: 0.969/0.840  k=50: 0.971/0.850
+
+== pages hybrid (RRF depth 8; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [sessions]
+type                          n     any/all/ndcg@5    any/all/ndcg@10
+knowledge-update             72  1.000/1.000/0.985  1.000/1.000/0.985
+multi-session               121  0.992/0.785/0.875  1.000/0.901/0.898
+single-session-assistant      5  1.000/1.000/1.000  1.000/1.000/1.000
+single-session-preference    30  0.967/0.967/0.911  1.000/1.000/0.922
+single-session-user          64  0.984/0.984/0.984  1.000/1.000/0.989
+temporal-reasoning          127  0.953/0.874/0.876  0.969/0.921/0.886
+ALL scored                  419  0.979/0.895/0.915  0.990/0.947/0.926
+by k: k=1: 0.862/0.239  k=3: 0.967/0.821  k=5: 0.979/0.895  k=8: 0.988/0.945  k=10: 0.990/0.947  k=30: 0.990/0.964  k=50: 1.000/1.000
