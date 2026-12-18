@@ -145,7 +145,7 @@ def ingest(args: list[str]) -> int:
     folder, conv = store_dir(option(args, "--store")), option(args, "--conv")
     log("ingest", folder)
     if spend("FAKE_CLI_FAIL_INGEST"):
-        sys.stderr.write("error: ingest failed\n")
+        sys.stderr.write(f"error: ingest failed in {folder} (home {Path.home()})\n")
         return 1
     chats = load(folder)
     chat = chats.setdefault(conv, {"workspace": option(args, "--workspace") or None, "messages": [], "cwd": f"file://{folder}/work"})  # like the real ingest: the feed-time path
@@ -183,7 +183,7 @@ def ask(args: list[str]) -> int:
         if os.environ.get("FAKE_CLI_NO_ANSWER_EXIT0") == "1":
             say({"event": "run_end", "exit": "error", "compactionFailed": 0})
             return 0
-        sys.stderr.write("error: Compute error\n")
+        sys.stderr.write(f"error: Compute error in {folder} (home {Path.home()})\n")
         say({"event": "run_end", "exit": "error", "compactionFailed": 0})
         return 1
     workspace = chats[conv]["workspace"]
