@@ -20,13 +20,13 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import paper
+from . import memcheck, paper
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
 from .jsonx import as_list, as_str, parse_object
 from .procs import ProcessManager
-from .results import Key, ResultStore
+from .results import Key, Result, ResultStore
 from .runner import ATTEMPTS, Context, cli_commit, guarded, run_question
 from .servers import Servers, ServerSpec, sha256_cached, start_servers
 
@@ -46,6 +46,10 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--script", type=Path, help="the scripted model's script (fake servers)")
     p.add_argument("--qwen", type=Path, help="the chat model file (real servers; default: the owner's run.sh path)")
     p.add_argument("--summary-model", type=Path, help="the summary model file (real servers)")
+    p.add_argument("--summary-ngl", type=int, default=99, help="GPU layers of the summary model (99 = all, the default; 0 = run it on the CPU)")
+    p.add_argument("--skip-memcheck", action="store_true", help="start the real servers even when the memory pre-flight refuses")
+    p.add_argument("--memory-margin-gb", type=float, default=memcheck.DEFAULT_MARGIN_GB, help="room kept free on top of the model file sizes (default 4)")
+    p.add_argument("--swap-limit-percent", type=int, default=memcheck.DEFAULT_SWAP_PERCENT, help="refuse when swap used is above this share of swap total (default 80)")
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
     p.add_argument("--node", default="node")
@@ -80,6 +84,12 @@ def _terminate(_signum: int, _frame: FrameType | None) -> None:
     raise KeyboardInterrupt
 
 
+def run_one(ctx: Context, key: Key, q: Question, mode: int, window: int, arm: str, servers: Servers) -> Result | None:
+    if arm == "paper-oracle":
+        return guarded(ctx, key, lambda: paper.run_question(ctx, q, window, servers))
+    return run_question(ctx, q, mode, window, arm, servers)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     arms: list[str] = args.arm or ["margin"]
@@ -102,7 +112,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
         return 0
-    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p))
+    spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl)
+    if spec.kind == "real":
+        try:
+            memcheck.preflight([spec.qwen, spec.summary_model], margin_bytes=int(args.memory_margin_gb * memcheck.GB), swap_percent=args.swap_limit_percent, skip=args.skip_memcheck)
+        except memcheck.MemoryRefused as error:
+            raise SystemExit(f"memory pre-flight refused: {error}") from error
     models: dict[str, object] = {"kind": spec.kind}
     if spec.kind == "real":
         models.update({"qwen_sha256": sha256_cached(spec.qwen, args.work / "sha256-cache.json"), "summary_sha256": sha256_cached(spec.summary_model, args.work / "sha256-cache.json")})
@@ -124,7 +139,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if w not in servers:  # one chat server per window, started once and kept for the run
                 servers[w] = start_servers(procs, spec, w, args.work / "logs" / run_id / f"servers-{w}")
             key = keys[(q, m, w, a)]
-            result = guarded(ctx, key, lambda: paper.run_question(ctx, q, w, servers[w])) if a == "paper-oracle" else run_question(ctx, q, m, w, a, servers[w])
+            result = run_one(ctx, key, q, m, w, a, servers[w])
             if result is None:
                 print(f"{q.id} mode {m} window {w} {a}: DROPPED after {ATTEMPTS} failed attempts (see failed/)", flush=True)
                 continue

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ class ServerSpec:
     script: Path | None = None  # fake only
     qwen: Path = DEFAULT_QWEN
     summary_model: Path = DEFAULT_SUMMARY
+    summary_ngl: int = 99
 
 
 @dataclass(frozen=True)
@@ -42,16 +44,29 @@ def real_chat_argv(model: Path, port: int, window: int) -> list[str]:
     """The plan's chat-model flags (section 2a), minus the drafter, the vision file and the host cache, for determinism."""
     return [
         "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", str(window), "-np", "1", "-ngl", "99", "-fa", "on",
-        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--no-reasoning-preserve", "--cache-ram", "0",
+        "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "-b", "2048", "-ub", "2048", "--jinja", "--no-reasoning-preserve", "--cache-ram", "0",
         "--tools", "read_file,file_glob_search,grep_search", "--seed", str(SEED),
     ]
 
 
-def real_summary_argv(model: Path, port: int) -> list[str]:
+def real_summary_argv(model: Path, port: int, ngl: int = 99) -> list[str]:
+    """The summary model's flags; `ngl` 0 runs it on the CPU (the ask phase, where it must not share the GPU with the chat model)."""
     return [
-        "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "32768", "-np", "1", "-ngl", "99", "-fa", "on", "--jinja",
-        "--temp", "0", "--seed", str(SEED),
+        "llama-server", "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "32768", "-np", "1", "-ngl", str(ngl), "-fa", "on", "--jinja",
+        "--cache-ram", "0", "--temp", "0", "--seed", str(SEED),
     ]
+
+
+_SHARD = re.compile(r"^(.*)-(\d{5})-of-(\d{5})(\.gguf)$")
+
+
+def model_files(first: Path) -> list[Path]:
+    """Every file of a model: a sharded `X-00001-of-00003.gguf` gives all three shards, anything else gives itself."""
+    found = _SHARD.match(first.name)
+    if not found:
+        return [first]
+    stem, _, count, suffix = found.groups()
+    return [first.with_name(f"{stem}-{n:05d}-of-{count}{suffix}") for n in range(1, int(count) + 1)]
 
 
 def fake_argv(port: int, window: int, script: Path, log: Path) -> list[str]:
@@ -77,7 +92,7 @@ def start_servers(procs: ProcessManager, spec: ServerSpec, window: int, request_
         for model in (spec.qwen, spec.summary_model):
             if not model.is_file():
                 raise FileNotFoundError(f"model file not found: {model}")
-        a = _start(procs, f"summary-{summary_port}", real_summary_argv(spec.summary_model, summary_port), summary_port, 600)
+        a = _start(procs, f"summary-{summary_port}", real_summary_argv(spec.summary_model, summary_port, spec.summary_ngl), summary_port, 600)
         b = _start(procs, f"chat-{chat_port}", real_chat_argv(spec.qwen, chat_port, window), chat_port, 900)
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
