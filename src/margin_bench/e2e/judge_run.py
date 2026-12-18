@@ -1,6 +1,6 @@
 """`python -m margin_bench.e2e.judge_run`: judge every result file of a work folder that has no verdict yet (docs/plans/longmemeval-adapter.md section 5).
 
-    python -m margin_bench.e2e.judge_run --work <work folder> --judge-url <chat server URL> [--questions <longmemeval json>] [--retry-errors]
+    python -m margin_bench.e2e.judge_run --work <work folder> --judge-url <chat server URL> [--questions <longmemeval json>] --judge-model <gguf> [--retry-errors]
 
 Walks `<work>/results/**/*.json` in sorted order. For each file with no `<work>/judged/<same relative path>`, the model
 judge (judge/judge.py: the official prompt, one user message, temperature 0, 10 tokens, the fixed seed, thinking off) asks the server at `--judge-url`; it ALWAYS gives the
@@ -30,6 +30,7 @@ from margin_bench.retrieval.longmemeval import Question, load
 from .jsonx import ShapeError, as_dict, get_str
 from .judge.client import ChatJudge, JudgeError
 from .judge.judge import JudgeInput, judge_answer
+from . import provenance
 from .procs import LIVE_PORTS, LivePortRefused, refuse_live_port
 from .results import atomic_write
 
@@ -74,13 +75,13 @@ def judge_input(result: dict[str, object], questions: dict[str, Question], where
     return JudgeInput(qid, get_str(result, "qtype") or question.type, question.text, question.answer, get_str(result, "answer"))
 
 
-def judge_pending(work: Path, judge: ChatJudge, questions: dict[str, Question]) -> int:
+def judge_pending(work: Path, judge: ChatJudge, questions: dict[str, Question], model_sha256: dict[str, str] | None = None) -> int:
     """Judge and write every pending result; returns how many verdicts were written."""
     written = 0
     for rel in pending(work):
         source = work / "results" / rel
         result = as_dict(json.loads(source.read_text(encoding="utf-8")), str(source))
-        verdict = judge_answer(judge, judge_input(result, questions, source))
+        verdict = judge_answer(judge, judge_input(result, questions, source), model_sha256)
         atomic_write(work / "judged" / rel, json.dumps(verdict.as_json(), indent=1, ensure_ascii=False) + "\n")
         written += 1
     return written
@@ -109,6 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--judge-url", required=True, help="the judge's own chat server (not the answerer's)")
     p.add_argument("--questions", type=Path, help="the LongMemEval json with the gold answers (default: <work>/questions.json)")
+    p.add_argument("--judge-model", type=Path, required=True, help="the judge model's gguf (first shard): its sha256 goes into every verdict")
     p.add_argument("--retry-errors", action="store_true", help="ask again the answers whose earlier verdict was an error (an unusable judge reply)")
     args = p.parse_args(argv)
     try:
@@ -123,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.retry_errors:
         print(f"{clear_errors(args.work)} error verdict(s) cleared", flush=True)
     try:
-        written = judge_pending(args.work, ChatJudge(args.judge_url), questions)
+        written = judge_pending(args.work, ChatJudge(args.judge_url), questions, provenance.model_shas(args.judge_model, args.work / "sha256-cache.json"))
     except (JudgeError, ShapeError) as error:
         print(f"stopped: {error}; the verdicts written so far stay, run it again to resume")
         return 1

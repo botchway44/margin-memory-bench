@@ -7,7 +7,8 @@ decision sits in `precheck`, and `precheck_disagrees` lists the answers where it
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import hashlib
+from dataclasses import asdict, dataclass, field
 
 from .client import ChatJudge, JudgeUnusable, official_label, strict_label, usable
 from .precheck import precheck
@@ -35,6 +36,8 @@ class Verdict:
     official: bool
     strict: bool
     error: str = ""  # why the verdict is an error; empty otherwise
+    prompt_sha256: str = ""  # sha256 of the exact prompt sent
+    judge_model_sha256: dict[str, str] = field(default_factory=dict)  # sha256 of every shard of the judge model, by file name
 
     def as_json(self) -> dict[str, object]:
         return asdict(self)
@@ -44,19 +47,16 @@ class Verdict:
         return self.path == "model" and self.precheck != "undecided" and (self.precheck == "yes") != self.official
 
 
-def ask_model(judge: ChatJudge, item: JudgeInput) -> str:
-    prompt = build_prompt(item.question_type, item.question, item.gold, item.response, is_abstention(item.question_id))
-    return judge.ask(prompt)
-
-
-def judge_answer(judge: ChatJudge, item: JudgeInput) -> Verdict:
+def judge_answer(judge: ChatJudge, item: JudgeInput, model_sha256: dict[str, str] | None = None) -> Verdict:
     abstention = is_abstention(item.question_id)
     checked = precheck(item.question_type, item.gold, item.response, abstention)
     qid, qtype = item.question_id, item.question_type
+    prompt = build_prompt(item.question_type, item.question, item.gold, item.response, abstention)
+    sha, shas = hashlib.sha256(prompt.encode()).hexdigest(), dict(model_sha256 or {})
     try:
-        reply = ask_model(judge, item)
+        reply = judge.ask(prompt)
     except JudgeUnusable as error:
-        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, "", False, False, str(error))
+        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, "", False, False, str(error), sha, shas)
     if not usable(reply):
-        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, reply, False, False, "the reply has neither yes nor no")
-    return Verdict(qid, qtype, abstention, "model", checked.decision, checked.reason, reply, official_label(reply), strict_label(reply))
+        return Verdict(qid, qtype, abstention, "error", checked.decision, checked.reason, reply, False, False, "the reply has neither yes nor no", sha, shas)
+    return Verdict(qid, qtype, abstention, "model", checked.decision, checked.reason, reply, official_label(reply), strict_label(reply), "", sha, shas)

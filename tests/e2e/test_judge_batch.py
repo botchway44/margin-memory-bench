@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from margin_bench.e2e import judge_run
+from margin_bench.e2e import judge_run, provenance
 from margin_bench.e2e.judge.client import ChatJudge
 from margin_bench.e2e.judge_fake import ScriptedJudge
 from margin_bench.e2e.procs import LIVE_PORTS
@@ -43,7 +43,9 @@ def judged(work: Path) -> dict[str, bytes]:
 
 
 def run(work: Path, url: str, *extra: str) -> int:
-    return judge_run.main(["--work", str(work), "--judge-url", url, "--questions", str(TINY), *extra])
+    model = work.parent / "judge.gguf"
+    model.write_bytes(b"GGUF")
+    return judge_run.main(["--work", str(work), "--judge-url", url, "--questions", str(TINY), "--judge-model", str(model), *extra])
 
 
 def test_batch_verdicts_equal_the_hand_checked_labels_and_the_counts_are_printed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -102,7 +104,7 @@ def test_a_killed_batch_resumes_and_ends_with_the_same_files_without_asking_twic
     questions = dict(QUESTIONS)
     with ScriptedJudge(REPLIES) as server:
         with pytest.raises(Killed):
-            judge_run.judge_pending(work, DiesAfter(server.url, 1), questions)
+            judge_run.judge_pending(work, DiesAfter(server.url, 1), questions, provenance.model_shas(tmp_path / "judge.gguf", tmp_path / "c.json"))
         # sorted order: floor/q5 (asked), mode1/q1 (asked: killed here)
         assert sorted(judged(work)) == ["bg-off/mode1/4096/floor/q5.r1.json"]
         before = judged(work)

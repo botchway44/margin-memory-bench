@@ -20,7 +20,7 @@ from types import FrameType
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
-from . import memcheck, paper
+from . import memcheck, paper, provenance
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
 from .hybrid import Embedding, start_embedding
@@ -28,7 +28,7 @@ from .jsonx import as_list, as_str, parse_object
 from .procs import ProcessManager
 from .results import Key, Result, ResultStore
 from .runner import ATTEMPTS, Context, cli_commit, guarded, run_question
-from .servers import Servers, ServerSpec, sha256_cached, start_servers
+from .servers import Servers, ServerSpec, start_servers
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -119,15 +119,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         except memcheck.MemoryRefused as error:
             raise SystemExit(f"memory pre-flight refused: {error}") from error
     models: dict[str, object] = {"kind": spec.kind}
+    cache = args.work / "sha256-cache.json"
+    inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
     if spec.kind == "real":
-        models.update({"qwen_sha256": sha256_cached(spec.qwen, args.work / "sha256-cache.json"), "summary_sha256": sha256_cached(spec.summary_model, args.work / "sha256-cache.json")})
-    elif args.script:
+        models.update({"qwen_sha256": provenance.model_shas(spec.qwen, cache), "summary_sha256": provenance.model_shas(spec.summary_model, cache)})
+        inputs["llama_server"] = provenance.llama_server_info()
+    else:
+        inputs["llama_server"] = {"path": "fake", "version": "fake"}
+    if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, **inputs}
     digest = store.check_config(config)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
-    versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, "python": sys.version.split()[0],
+    versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     signal.signal(signal.SIGTERM, _terminate)
