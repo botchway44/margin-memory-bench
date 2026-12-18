@@ -24,8 +24,19 @@ def read_ids(path: Path) -> frozenset[str]:
     return frozenset(as_str(i, f"{path}: an id") for i in as_list(parse_object(path.read_text(encoding="utf-8"), str(path)).get("ids"), f"{path}: ids"))
 
 
+def render_failures(found: outcomes.Outcomes, kept: int, why: dict[str, list[str]]) -> str:
+    lines = ["## Questions left out", "", f"Every headline table uses the {kept} question(s) that have a judged answer in every arm. Left out: {len(why)}.", ""]
+    lines += [f"- `{qid}`: " + "; ".join(reasons) for qid, reasons in why.items()] or ["None."]
+    dropped = sum(len(v) for v in found.failed.values())
+    lines += ["", f"{dropped} run(s) failed twice and were dropped (records in `failed/`); {sum(len(v) for v in found.unjudged.values())} result file(s) have no verdict yet.", ""]
+    return "\n".join(lines)
+
+
 def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None, oracle_window: int) -> dict[str, str]:
-    """Every output file as name -> markdown."""
+    """Every output file as name -> markdown. The headline tables use ONE common question set (the questions present and judged in every cell); `failures.md` lists the rest."""
+    common, why = found.common()
+    full = found
+    found = found.restricted()
     n = max((len(v) for k, v in found.cells.items() if k[0] == "floor"), default=36)
     files = {
         "comparisons.md": comparisons.render(comparisons.evaluate(found, {"hybrid-disagree": secondary})),
@@ -37,8 +48,9 @@ def build(found: outcomes.Outcomes, secondary: frozenset[str], hand: Path | None
         "T5.md": tables_cost.t5(found),
         "T6.md": tables_cost.t6(found),
         "T7.md": tables_cost.t7(found, hand),
+        "failures.md": render_failures(full, len(common), why),
     }
-    files["report.md"] = "\n".join(["# LongMemEval end to end: tables", "", *(files[name] for name in ("comparisons.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "power.md"))])
+    files["report.md"] = "\n".join(["# LongMemEval end to end: tables", "", *(files[name] for name in ("comparisons.md", "T1.md", "T2.md", "T3.md", "T4.md", "T5.md", "T6.md", "T7.md", "failures.md", "power.md"))])
     return files
 
 
