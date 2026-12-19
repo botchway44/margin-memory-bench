@@ -1,5 +1,5 @@
 """Reads the throwaway store's own texts over its HTTP API, the way margin-cli does (the read channel: header `x-margin-access: read`): the chats, a chat's notebook
-pages and its messages. The hybrid arm embeds exactly these texts. Standard library only; refuses the owner's live ports."""
+pages and its messages. The hybrid arm embeds exactly these texts (a page: what the product embeds, see pagetext.py). Standard library only; refuses the owner's live ports."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from .jsonx import ShapeError, as_dict, as_list, get_str
+from .pagetext import page_embed_text
 from .procs import refuse_live_port
 
 PAGE_LINE = re.compile(r"^(\d+) \|", re.MULTILINE)
@@ -65,7 +66,8 @@ class StoreReader:
         return [as_dict(row, "a conversation") for row in as_list(self._call("GET", "/api/conversations"), "conversations")]
 
     def pages(self, conv: str) -> dict[int, str]:
-        """The notebook pages of a chat that hold words: {page number: text} (a private page is empty and left out)."""
+        """The notebook pages of a chat that hold words: {page number: the text the product embeds} (the person's words plus the answers, cut at 60,000 characters:
+        `pagetext.page_embed_text`; a private page, or one with only tool traffic, has none and is left out)."""
         index = get_str(as_dict(self._call("GET", "/api/notebook?" + urlencode({"conv": conv, "what": "index"})), "index reply"), "index")
         found: dict[int, str] = {}
         for number in sorted({int(n) for n in PAGE_LINE.findall(index)}):
@@ -73,7 +75,7 @@ class StoreReader:
                 reply = as_dict(self._call("GET", "/api/notebook?" + urlencode({"conv": conv, "what": "page", "page": str(number)})), "page reply")
             except StoreReadError:
                 continue  # the page vanished between the index and the read
-            text = get_str(reply, "page")
+            text = page_embed_text(get_str(reply, "page"))
             if text.strip():
                 found[number] = text
         return found

@@ -1,0 +1,4 @@
+base: pages hybrid (RRF depth 8; pages FTS5 (user and assistant columns) + pages dense (bge-small, user and assistant)) [pages]; k=8; 419 questions; mean difference [95% CI] and wins/losses
+pages dense (bge-small, user and assistant) [pages]           any  -7.4 [-10.5, -4.5] 7/38 | all -14.1 [-18.1,-10.3] 9/68 | ndcg -11.0 [-13.2, -8.9] 53/223
+pages dense (bge-small, user and assistant), sign-code prefi  any  -7.4 [-10.5, -4.3] 7/38 | all -14.1 [-17.9,-10.3] 9/68 | ndcg -11.0 [-13.1, -8.9] 53/223
+pages hybrid (RRF depth 8; pages FTS5 (user and assistant co  any  +0.0 [ +0.0, +0.0] 0/0 | all  +0.0 [ +0.0, +0.0] 0/0 | ndcg  +0.0 [ +0.0, +0.0] 0/0

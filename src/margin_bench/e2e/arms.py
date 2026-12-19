@@ -2,6 +2,7 @@
 
     margin        the haystack, fed through margin-cli's own memory path (S1: Mode 1 or Mode 2); searches are the store's FTS5
     hybrid        the same feed and the same store, but the replies of `notebook_search` and `search_chats` are re-ranked by FTS5 + bge-small (RRF) in a proxy (S4, hybrid.py)
+    hybrid-product the same feed again, asked from a copy of the same fed store, but the store itself searches by FTS5 + bge-small (`MARGIN_SEARCH=hybrid`, `--embedding-url`): no proxy (product.py)
     floor         NO memory path: one chat holding only the newest turns that fit in the window, and `--no-search-chats`. Whole user/assistant pairs, newest first,
                   while their estimated tokens stay at or below min(0.6 x W, 0.7 x W - 3000) (ceil(chars / 3.5) per turn, the CLI's own estimate), so `ask` does not
                   compact. The plan says 0.6 x W; at 16K the system text, tools and question (about 2,100 tokens in the scripted stack, 3,000 allowed for the real
@@ -23,8 +24,8 @@ from margin_bench.retrieval.longmemeval import Question
 from . import feed as feedmod
 from .feed import Feed, Line, parse_date_ms
 
-ARMS = ("margin", "hybrid", "floor", "oracle", "paper-oracle")
-MEMORY_ARMS = ("margin", "hybrid")  # fed the whole haystack, in either Mode
+ARMS = ("margin", "hybrid", "hybrid-product", "floor", "oracle", "paper-oracle")
+MEMORY_ARMS = ("margin", "hybrid", "hybrid-product")  # fed the whole haystack, in either Mode
 REFERENCE_ARMS = ("floor", "oracle", "paper-oracle")
 FLOOR_SHARE_TENTHS = 6  # 0.6 x W, the plan's rule
 FOLD_SHARE_TENTHS = 7  # margin-cli folds a request above 0.7 x W
