@@ -1,7 +1,8 @@
 """A scripted llama-server in its own process: `python -m margin_bench.e2e.fake_llama --port N --ctx W --script script.json`. No model anywhere.
 
 GET /health, /props (n_ctx = --ctx), /slots (one idle slot), /tools (the three file tools margin-cli asks llama-server for); POST /tools (an error: no
-script uses the file tools), POST /v1/chat/completions. The completions are answered by `margin_bench.e2e.scripted.ScriptedServer.respond`, the scripted model of the
+script uses the file tools), POST /v1/chat/completions, POST /v1/embeddings (the embedding server of the hybrid search: one unit vector per input from a hash of its words,
+`margin_bench.e2e.fake_embed`; the same text always gives the same vector). The completions are answered by `margin_bench.e2e.scripted.ScriptedServer.respond`, the scripted model of the
 memory evaluation: a canned summary for a summary request, and for a question a per-question list of steps (call a tool, then say the answer).
 
 Script file: {"summary": "text", "questions": {"<question text>": [["tool", "<name>", "<arguments json>"], ["say", "<answer>"]]}}.
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from margin_bench.e2e.scripted import Script, ScriptedServer
 
+from .fake_embed import embed_text, words
 from .jsonx import as_dict, as_list, as_str, get_str
 
 MIDRUN_START = "Summarize the first part of a task that is still in progress"
@@ -117,8 +119,25 @@ class FakeLlama:
                         self._stream(reply)
                     else:
                         self._send(200, reply)
+                elif self.path.startswith("/v1/embeddings"):
+                    self._embeddings(raw)
                 else:
                     self._send(400, {"error": "the scripted server runs no file tools"})
+
+            def _embeddings(self, raw: bytes) -> None:
+                """llama-server's reply: {object: list, data: [{object: embedding, index, embedding}], model, usage}. `input` is one text or a list of texts."""
+                try:
+                    body = as_dict(json.loads(raw), "embeddings request")
+                    given = body.get("input")
+                    texts = [given] if isinstance(given, str) else [as_str(item, "an input") for item in as_list(given, "input")]
+                except ValueError as error:
+                    self._send(400, {"error": f"input is one text or a list of texts: {error}"})
+                    return
+                with outer.lock:
+                    outer.record(body)
+                rows = [{"object": "embedding", "index": index, "embedding": embed_text(text)} for index, text in enumerate(texts)]
+                tokens = sum(len(words(text)) for text in texts)
+                self._send(200, {"object": "list", "data": rows, "model": "scripted-embedding.gguf", "usage": {"prompt_tokens": tokens, "total_tokens": tokens}})
 
         self.http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
 

@@ -12,7 +12,7 @@ from margin_bench.e2e.hybrid import Hybrid
 from margin_bench.e2e.procs import LivePortRefused
 from margin_bench.e2e.storeread import StoreReader
 
-from .fake_store import FakeDense, FakeStore, exchange
+from .fake_store import PAGE_EXTRAS, FakeDense, FakeStore, exchange
 from .test_proxy import request
 
 K = 60
@@ -120,6 +120,20 @@ def test_index_runs_once_per_conversation() -> None:
     assert calls == 3 and fake.docs_calls == 3  # one embedding call per chat, none after; queries embedded only the question
     assert hybrid.index.late == 0 and fake.query_calls == 2
     assert len(fake.texts) == 18  # 4 pages in each of 3 chats (the scripted store gives every chat the same pages) + 2 + 3 + 1 readable messages, each once
+
+
+def test_a_page_is_embedded_as_the_persons_words_plus_the_answers_and_nothing_else() -> None:
+    fake = dense()
+    fake.vectors["page two text an answer"] = (0.8, 0.6)
+    extras = {2: "\n## Thinking\nSECRET REASONING\n\n## Answer\nan answer\n\n## Tool call: web_search\n{}\n\n## Tool result\nTOOL OUTPUT\n"}
+    with FakeStore() as store, Hybrid(store.url, fake) as hybrid:
+        PAGE_EXTRAS.update(extras)
+        try:
+            hybrid.index_store()
+        finally:
+            PAGE_EXTRAS.clear()
+    assert "page two text an answer" in fake.texts
+    assert not any("SECRET" in t or "TOOL OUTPUT" in t or "web_search" in t for t in fake.texts)
 
 
 def test_a_text_that_appears_after_index_is_embedded_when_a_query_needs_it() -> None:
