@@ -19,6 +19,7 @@ from . import arms as armsmod
 from . import feed as feedmod
 from .cli import THRESHOLD, CliOutputError, CliRun, CliTimeout, MarginCli
 from .jsonx import as_dict, get_int
+from .product import search_env
 from .redact import portable_argv
 from .results import atomic_write
 from .runner import ATTEMPTS, Context, FeedFailed, compactions_of, failure_text, workspace_flag
@@ -87,7 +88,7 @@ def _attempt(ctx: Context, job: FeedJob, summary_url: str) -> dict[str, object]:
     shutil.rmtree(target, ignore_errors=True)  # a half-fed folder from a failed attempt or a killed run is ours: start over
     cwd = ctx.work / "scratch" / f"feed-{job.ident}"
     cwd.mkdir(parents=True, exist_ok=True)
-    cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, ctx.cli.env, ctx.cli.timeout)
+    cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, {**ctx.cli.env, **search_env("margin")}, ctx.cli.timeout)  # the feed is words only, whichever arm asks it later
     stack = cli.start_stack(summary_url, None, ctx.repo, extra=["--data-dir", str(target), "--keep"])
     try:
         runs = _ingest_all(ctx, cli, built, stack.url, job.window, folder)
