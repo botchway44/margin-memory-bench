@@ -22,6 +22,10 @@ On the larger M split (about 500 sessions per question) the gain is +4.8 points.
 | `margin_bench.retrieval` | Does the search return the session that holds the answer? Arms: FTS5, BM25, dense (bge-small, nomic), hybrid, reranked | `llama-server` (CPU) with embedding and reranker GGUF files for the dense arms only |
 | `margin_bench.e2e` | Questions go through `margin-cli` into a throwaway store, a local model answers, the official LongMemEval judge scores. Paired analysis (McNemar, Holm, bootstrap) | `llama-server` with a chat, a summary and a judge model |
 
+## Machine
+
+MacBook Pro (Mac17,8), Apple M5 Pro: 18 CPU cores (6 super + 12 performance), 20 GPU cores, 48 GB unified memory, macOS 27.3. Python 3.12, `llama-server` build 12774. Other work shared the machine during some runs, so timings are indicative; the retrieval scores do not depend on speed.
+
 ## Try it (offline, 2 minutes)
 
 Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). No model, no dataset, no network.
