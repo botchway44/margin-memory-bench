@@ -13,7 +13,7 @@ from margin_bench import margin
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     if margin.available():
         return
-    skip = pytest.mark.skip(reason=f"needs a Margin checkout: set {margin.REPO_ENV}=<path to a clone of botchway44/margin> (see README, 'What needs Margin')")
+    skip = pytest.mark.skip(reason=f"needs a Margin checkout: set {margin.REPO_ENV}=<path to a clone of botchway44/margin> (see README, 'Repeat the retrieval run')")
     for item in items:
         if "needs_margin" in item.keywords:
             item.add_marker(skip)

@@ -1,81 +1,76 @@
 # margin-memory-bench
 
-Benchmarks for the memory of [Margin](https://github.com/botchway44/margin) (a local chat app with notebook search, compaction and a summary tree). This repository holds the measurement code, the analysis and the saved results. It was moved out of Margin's `store/tests` (board line C-434) so the public Margin repository stays free of benchmark code. See `docs/PROVENANCE.md` for where every file came from.
+Replicable benchmarks of the memory in [Margin](https://github.com/botchway44/margin), a local chat app with notebook search, compaction and a summary tree. Both run on [LongMemEval](https://github.com/xiaowu0162/LongMemEval).
 
-Two benchmarks, both on [LongMemEval](https://github.com/xiaowu0162/LongMemEval):
-
-| Package | What it measures | Needs a model? |
-|---|---|---|
-| `margin_bench.retrieval` | Retrieval only: given a question and one user's chat sessions, does the search return the session that holds the answer? Arms: Margin's FTS5 file index, the paper's BM25, dense (bge-small, nomic), hybrid (reciprocal rank fusion), reranked (jina). | Embedding and reranker GGUF files in `llama-server` (CPU) for the dense arms; none for FTS5 and BM25 |
-| `margin_bench.e2e` | End to end: LongMemEval questions fed through `margin-cli` into a throwaway Margin store, answered by a local chat model, judged by the official LongMemEval judge prompts. Arms: margin (Mode 1 and 2), floor, oracle, paper-oracle, hybrid. Pre-registered paired analysis (exact McNemar, Holm, bootstrap) and tables T1 to T7. | Yes: a chat model, a summary model and a judge, run in `llama-server` |
+**Status:** retrieval benchmark done; end-to-end benchmark built and piloted, full runs still to come.
 
 ## Headline result (retrieval, 2026-12-17)
 
-On the LongMemEval-S split (419 scored questions, k = 8), a small hybrid (Margin's FTS5 fused with bge-small) finds all the evidence more often than FTS5 alone: recall_all 0.962 against 0.900 (+6.2 points, 95% interval +3.8 to +8.6, 27 questions won, 1 lost), recall_any 0.986 against 0.967. It costs a 37 MB model and a few milliseconds. On the M split (about 500 sessions per question) the gain is recall_all +4.8 points. A reranker did not help. It is retrieval only: it is not shown to improve answers, which is what the end-to-end benchmark is for. Full tables, method, checksums and every raw score file: [`docs/results/retrieval-compare-2026-12-17/`](docs/results/retrieval-compare-2026-12-17/README.md).
+On LongMemEval-S (419 scored questions, top 8), a small hybrid search (Margin's FTS5 fused with the 37 MB bge-small embedder) finds all the evidence more often than FTS5 alone:
 
-## Layout
+| | FTS5 alone | Hybrid | Change |
+|---|---|---|---|
+| Found all evidence | 0.900 | 0.962 | +6.2 points (95% interval +3.8 to +8.6; 27 questions won, 1 lost) |
+| Found any evidence | 0.967 | 0.986 | +1.9 points |
 
-```
-src/margin_bench/
-  margin.py           the only place that touches Margin: MARGIN_REPO, MARGIN_CLI, commit and version
-  retrieval/          loaders, ranking arms, scoring, evaluate / paired / probe / crosscheck commands
-  e2e/                the adapter (feed, runner, procs), judge/, analysis/, hybrid proxy, reports, subsets
-tests/
-  retrieval/          41 tests, hand-worked numbers on a 5-question invented file
-  e2e/                220 tests with scripted model servers and fixed fake result sets
-  fixtures/           the invented fixtures and the golden feed files (committed on purpose)
-docs/
-  plans/              the three plans, byte for byte (pre-registered before any run)
-  results/            saved results: tables, per-question scores, checksums
-  PROVENANCE.md       source branch, commit ids per moved path
-  margin-side-followup.md   what stays in or leaves Margin's branches
-scripts/              check-privacy.sh and the offline test shortcut
-```
+On the larger M split (about 500 sessions per question) the gain is +4.8 points. A reranker did not help. This measures retrieval only, not answer quality, which is what the end-to-end benchmark is for. Tables, method, checksums and raw scores: [`docs/results/retrieval-compare-2026-12-17/`](docs/results/retrieval-compare-2026-12-17/README.md).
 
-## Run the offline tests (a clean clone, nothing else)
+## The two benchmarks
+
+| Package | Measures | Needs |
+|---|---|---|
+| `margin_bench.retrieval` | Does the search return the session that holds the answer? Arms: FTS5, BM25, dense (bge-small, nomic), hybrid, reranked | `llama-server` (CPU) with embedding and reranker GGUF files for the dense arms only |
+| `margin_bench.e2e` | Questions go through `margin-cli` into a throwaway store, a local model answers, the official LongMemEval judge scores. Paired analysis (McNemar, Holm, bootstrap) | `llama-server` with a chat, a summary and a judge model |
+
+## Try it (offline, 2 minutes)
+
+Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). No model, no dataset, no network.
 
 ```
 git clone https://github.com/botchway44/margin-memory-bench.git && cd margin-memory-bench
-uv sync
-uv run pytest
+uv sync && uv run pytest        # 431 pass, 52 skipped (they need Margin or the model stack); counts measured 2026-12-20
 ```
 
-Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). No Margin checkout, no model, no network, no dataset: 366 tests pass, 18 are skipped with a printed reason (they need Margin or the gated stack). The package has no dependencies beyond the standard library.
+## Repeat the retrieval run
 
-## What needs Margin
+1. Put the LongMemEval files in `~/margin-bench-data/longmemeval/` (or set `MARGIN_BENCH_DATA`) and check their SHA-256 against the results README.
+2. Install `llama-server` (llama.cpp build 12774 or later) and the three GGUF models in `~/margin-bench-data/models/`.
+3. Point at a Margin clone: `export MARGIN_REPO=<path to margin>`. The FTS5 arms read its `store/src`.
+4. Run:
+   ```
+   uv run python -m margin_bench.retrieval.evaluate --arms r0-user,r2-bge --dump out.jsonl
+   uv run python -m margin_bench.retrieval.paired out.jsonl
+   ```
 
-The benchmark never copies Margin's code. It reads a checkout you point it at.
-
-| Variable | Option | What for |
-|---|---|---|
-| `MARGIN_REPO` | `--margin-repo` | A clone of `botchway44/margin`. The FTS5 arms import `chatstore.fts_files.FileIndex` from `<MARGIN_REPO>/store/src`. Without it those arms and 6 tests fail or skip with a message that says what to set. |
-| `MARGIN_CLI` | `--cli` | The built command line, `<MARGIN_REPO>/ui/apps/margin-cli/dist/bin.js` (`npm run build:all` in that folder). The adapter drives it; the gated stack tests need it. |
-
-Every results file records `margin_repo_commit` (`git -C $MARGIN_REPO rev-parse HEAD`) and `margin_cli_version`; the retrieval command prints both before its tables. Run the Margin-dependent tests:
-
-```
-uv run pytest                                                            # 366 passed, 18 skipped (measured on a clean setup: no MARGIN_REPO, no stack)
-MARGIN_REPO=~/src/margin uv run pytest                                   # the 6 Margin tests run too: 6 fewer skipped (not measured here)
-MARGIN_REPO=~/src/margin MARGIN_CLI=~/src/margin/ui/apps/margin-cli/dist/bin.js \
-  LME_E2E_STACK=1 PATH=<node 24>/bin:$PATH uv run pytest tests/e2e/test_stack.py   # the gated scripted-stack tests (also need uv and node)
-```
-
-## Replicate the retrieval run
-
-1. Download the data (outside git, see below) to `~/margin-bench-data/longmemeval/` or set `MARGIN_BENCH_DATA`. Check the SHA-256 of each file against `docs/plans/memory-search-compare.md` section 9 and the results README.
-2. Get `llama-server` (llama.cpp, build 12774 or later) and the three GGUF models into `~/margin-bench-data/models/`.
-3. `export MARGIN_REPO=<margin checkout>` and run the commands in "Replicate" of the results README, for example `uv run python -m margin_bench.retrieval.evaluate --arms r0-user,r2-bge --dump out.jsonl`, then `uv run python -m margin_bench.retrieval.paired out.jsonl`.
-
-The saved `raw/*.scores.jsonl.gz` files rebuild every paired table without any model: `uv run python -m margin_bench.retrieval.paired docs/results/retrieval-compare-2026-12-17/raw/level1-S.scores.jsonl.gz --base "R0 FTS5"`.
+The saved `raw/*.scores.jsonl.gz` files rebuild every paired table with no model at all.
 
 ## Run the end-to-end adapter
 
-`docs/plans/longmemeval-adapter.md` is the plan; the module docstrings in `src/margin_bench/e2e/` describe each part. In short: `python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <folder outside any git checkout> --questions longmemeval_s_cleaned.json --mode 1 --window 16384 --subset src/margin_bench/e2e/fixtures/subset-36.json`, then `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses ports 8123, 8124, 6026 and 8888 (the owner's live Margin) refuses a `--work` folder inside a git checkout, and refuses a `--work` path that names the benchmark (margin, bench, lme, pilot, ...: the model reads that path), so use a neutral one such as `~/w/a`.
+Also set `MARGIN_CLI=<margin>/ui/apps/margin-cli/dist/bin.js` (build it with `npm run build:all` there; Node 24). Then:
 
-## Licences and data
+```
+python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder outside git> \
+  --questions longmemeval_s_cleaned.json --mode 1 --window 16384 \
+  --subset src/margin_bench/e2e/fixtures/subset-36.json
+```
 
-- **Code:** MIT (`LICENSE`).
-- **LongMemEval:** data and official scripts are MIT. The official judge prompts in `src/margin_bench/e2e/judge/official_evaluate_qa.py.txt` are vendored byte for byte from the authors' `evaluate_qa.py` with its sha256 pinned; keep their notice if you redistribute it.
-- **LoCoMo:** non-commercial licence. It is not used here and no LoCoMo data is in this repository.
-- **Models:** run from their own downloads, never committed. From the model cards: bge-small-en-v1.5 MIT; nomic-embed-text-v1.5, jina-reranker-v1-tiny-en and bge-reranker-v2-m3 Apache-2.0. The chat, summary and judge models of the end-to-end run have their own licences: check them before redistributing any output.
-- **Not in git:** datasets, models (`*.gguf`), embedding caches, raw run folders (results, judged, logs, request dumps). `.gitignore` blocks them; the small fixtures, the golden feed files and the saved score files are allowed on purpose.
+followed by `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses a `--work` folder inside a git checkout or whose path hints at the benchmark (the model reads that path), so use something like `~/w/a`. Plan: [`docs/plans/longmemeval-adapter.md`](docs/plans/longmemeval-adapter.md).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/margin_bench/retrieval/` | loaders, ranking arms, scoring, evaluate / paired commands |
+| `src/margin_bench/e2e/` | adapter, judge, analysis, reports |
+| `tests/` | offline tests with invented fixtures |
+| `docs/plans/` | the pre-registered plans, written before any run |
+| `docs/results/` | saved tables, per-question scores, checksums |
+| `scripts/` | `check-privacy.sh` and test shortcuts |
+
+Every results file records the Margin commit and CLI version it was run against.
+
+## Licences
+
+Code: MIT. LongMemEval data and scripts: MIT; the official judge prompts are vendored unchanged with a pinned hash, keep their notice if you redistribute them. No LoCoMo data (non-commercial) is used. Models are downloaded separately under their own licences (bge-small MIT; nomic-embed and the rerankers Apache-2.0); check the chat, summary and judge models' licences before redistributing outputs.
+
+Related: [margin-bench-coding-models](https://github.com/botchway44/margin-bench-coding-models), [margin-bench-serving-settings](https://github.com/botchway44/margin-bench-serving-settings).
