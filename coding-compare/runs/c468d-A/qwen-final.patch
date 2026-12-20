@@ -1,0 +1,77 @@
+diff --git a/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts b/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
+index 4a61ee2a..f95a86db 100644
+--- a/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
++++ b/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
+@@ -62,7 +62,7 @@ describe("mid-run summary when the store leaves it to the chat model", () => {
+     // The older part (eight 12_000-char tool results, about 27k tokens) is bigger than the 15_000-token summary
+     // window, so it is summarized in chunks first and the chunk summaries merged in the final call (C-468 D);
+     // every one of those calls falls back to the chat model when the store leaves it to that (503).
+-    expect(requests.length).toBeGreaterThanOrEqual(3);
++    expect(requests).toHaveLength(3);
+ 
+     for (const request of requests) {
+       expect(request.url).toBe("http://127.0.0.1:9/v1/chat/completions");
+diff --git a/ui/lib/agent-core/src/chunked-summary.ts b/ui/lib/agent-core/src/chunked-summary.ts
+index 9b12ce97..9eb82f6f 100644
+--- a/ui/lib/agent-core/src/chunked-summary.ts
++++ b/ui/lib/agent-core/src/chunked-summary.ts
+@@ -85,8 +85,10 @@ export async function reduceForSummary(
+ 
+ 	const system = estimateRequestTokens(messages.slice(0, lead)) * 2 <= limitTokens ? messages.slice(0, lead) : [];
+ 	const body = messages.slice(system.length);
+-	// the limit already leaves the window's headroom; the instruction and the system messages still come off each chunk
+-	const budget = Math.max(1, limitTokens - promptTokens(prompt) - estimateRequestTokens(system));
++	// the limit already leaves the window's headroom; the instruction and the system messages still come off each chunk.
++	// The budget has a floor of a quarter of the window: when the leading system messages take almost half of it,
++	// an unfloored budget gets tiny and every message becomes its own call (about 4x the ideal calls worst case).
++	const budget = Math.max(Math.floor(limitTokens * 0.25), limitTokens - promptTokens(prompt) - estimateRequestTokens(system));
+ 	let current = body;
+ 
+ 	for (let round = 0; round < MAX_SUMMARY_ROUNDS; round++) {
+@@ -104,6 +106,9 @@ export async function reduceForSummary(
+ 			// a chunk that is one huge message is cut to fit (the same last resort as a single call)
+ 			const text = await summarizeChunk(fitForSummary([...system, ...chunk], limitTokens));
+ 
++			// an empty summary would silently drop that part of the history; the caller treats a throw as a failed compaction
++			if (!text || text.trim().length === 0) throw new Error(`The summary of part ${index + 1} was empty`);
++
+ 			summaries.push({ content: CHUNK_SUMMARY_LABEL(index + 1, chunks.length) + text, role: MessageRole.USER });
+ 		}
+ 
+diff --git a/ui/lib/agent-core/tests/chunked-summary.test.ts b/ui/lib/agent-core/tests/chunked-summary.test.ts
+index 086c406b..b9661e8c 100644
+--- a/ui/lib/agent-core/tests/chunked-summary.test.ts
++++ b/ui/lib/agent-core/tests/chunked-summary.test.ts
+@@ -84,6 +84,32 @@ describe("reduceForSummary", () => {
+     expect(r.calls.flat().filter((m) => m.role !== MessageRole.SYSTEM)).toHaveLength(60);
+   });
+ 
++  it("throws naming the part when a chunk summary comes back empty or blank", async () => {
++    const messages = chat(60, 600);
++    let n = 0;
++    const fn = async () => {
++      n++;
++
++      return n === 2 ? "   " : "ok";
++    };
++
++    await expect(reduceForSummary(messages, LIMIT, PROMPT, fn)).rejects.toThrow("The summary of part 2 was empty");
++  });
++
++  it("keeps the call count near the ideal when the leading system messages nearly fill half the window", async () => {
++    const limit = 1000;
++    // a leading system note of about 45% of the window: kept (2x fits), but it squeezes the per-chunk budget
++    const system: ApiChatMessageData = { content: "s".repeat(1575), role: MessageRole.SYSTEM };
++    const messages = [system, ...chat(45, 350)];
++    const total = estimateRequestTokens(messages);
++    const r = recorder();
++
++    await reduceForSummary(messages, limit, PROMPT, r.fn);
++
++    // the budget never falls under 25% of the window, so the run needs at most about 4x the ideal calls
++    expect(r.calls.length).toBeLessThanOrEqual(Math.ceil(total / (limit * 0.25)) + 3);
++  });
++
+   it("never separates a tool call from its results", () => {
+     const messages: ApiChatMessageData[] = [];
+ 

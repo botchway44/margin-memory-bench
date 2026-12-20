@@ -1,0 +1,319 @@
+diff --git a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+index 6af58dc3..372a12e3 100644
+--- a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+@@ -72,6 +72,7 @@ import type {
+ 	DatabaseMessageExtra,
+ 	ErrorDialogState
+ } from '#lib/types/index.ts';
++import { chunkSummaryCall } from '#lib/utils/chunk-summary-call.ts';
+ import { afterRecord, beforeRecord } from '#lib/utils/compaction-record.ts';
+ import { autoCompactFraction } from '#lib/utils/compaction-setting.ts';
+ import {
+@@ -2113,52 +2114,39 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+ 						request.messages,
+ 						summaryLimit,
+ 						compactionPrompt,
+-						async (chunk): Promise<string> => {
+-							if (configValue.compactionUseSummaryModel !== false) {
+-								try {
+-									return (
+-										await summarizeViaStore(chunk, compactionPrompt, abortController.signal)
+-									).summary;
+-								} catch (error) {
+-									if (isAbortError(error)) throw error;
+-
+-									if (error instanceof SummaryError && !error.fallback) throw error;
++						(chunk): Promise<string> =>
++							chunkSummaryCall(
++								chunk,
++								compactionPrompt,
++								abortController.signal,
++								configValue.compactionUseSummaryModel !== false,
++								summarizeViaStore,
++								async (messages, handlers) => {
++									await ChatService.sendMessage(
++										messages,
++										{
++											...this.getApiOptions(),
++											model: effectiveModel,
++											onChunk: handlers.onChunk,
++											onComplete: (
++												_content: string,
++												_reasoning?: string,
++												_timings?: ChatMessageTimings,
++												_toolCalls?: string,
++												finishReason?: string
++											) => {
++												handlers.onComplete(finishReason);
++											},
++											requestReady: true,
++											stream: true,
++											tools: request.tools,
++											waitKind: 'compaction'
++										},
++										compactionStreamId,
++										abortController.signal
++									);
+ 								}
+-							}
+-
+-							let text = '';
+-							let cut = false;
+-
+-							await ChatService.sendMessage(
+-								[...chunk, { content: compactionPrompt, role: MessageRole.USER }],
+-								{
+-									...this.getApiOptions(),
+-									model: effectiveModel,
+-									onChunk: (piece: string) => {
+-										text += piece;
+-									},
+-									onComplete: (
+-										_content: string,
+-										_reasoning?: string,
+-										_timings?: ChatMessageTimings,
+-										_toolCalls?: string,
+-										finishReason?: string
+-									) => {
+-										cut = finishReason === COMPACTION.FINISH_CUT;
+-									},
+-									requestReady: true,
+-									stream: true,
+-									tools: request.tools,
+-									waitKind: 'compaction'
+-								},
+-								undefined,
+-								abortController.signal
+-							);
+-
+-							if (cut) throw new Error('The output limit cut the compaction summary');
+-
+-							return text;
+-						}
++							)
+ 					)
+ 				: request.messages;
+ 			const summaryMessages = Number.isFinite(summaryLimit)
+diff --git a/ui/apps/chat/src/lib/utils/chunk-summary-call.ts b/ui/apps/chat/src/lib/utils/chunk-summary-call.ts
+new file mode 100644
+index 00000000..dfa3813b
+--- /dev/null
++++ b/ui/apps/chat/src/lib/utils/chunk-summary-call.ts
+@@ -0,0 +1,76 @@
++/**
++ * The summary call for one chunk of a history too big for one window (C-468 slice D).
++ *
++ * `reduceForSummary` (agent-core chunked-summary.ts) splits such a history and asks this call for
++ * the summary of each chunk; the summary call below the chunks then merges the chunk summaries. A
++ * failing chunk fails the whole compaction, so the errors go up untouched.
++ *
++ * The summary model writes the chunk first when it is on: any failure falls back to the chat model,
++ * except an abort and a `SummaryError` with `fallback` false, which rethrow. The chat model is
++ * asked with the request's tools, and a reply the output limit cut throws. `text` and `cut` are
++ * local per call: chunks cannot mix their pieces.
++ *
++ * The two calls are parameters so the store keeps the API options, the model, the tools and the
++ * stream identity of its `ChatService.sendMessage`, and this file stays testable with plain fakes.
++ */
++import { COMPACTION } from '#lib/constants/compaction.constants.ts';
++import { MessageRole } from '#lib/enums/index.ts';
++import { SummaryError, type StoreSummary } from '#lib/services/summary.ts';
++import type { ApiChatMessageData } from '#lib/types/index.ts';
++import { isAbortError } from '#lib/utils/abort.ts';
++
++/** The store half: writes the chunk with the small summary model (the store's `summarizeViaStore`). */
++export type ChunkStoreCall = (
++	messages: ApiChatMessageData[],
++	prompt: string,
++	signal?: AbortSignal
++) => Promise<StoreSummary>;
++
++/** The chat-model half: the store binds it to the API options, the model, the tools and the signal. */
++export type ChunkChatCall = (
++	messages: ApiChatMessageData[],
++	handlers: {
++		onChunk: (piece: string) => void;
++		onComplete: (finishReason?: string) => void;
++	}
++) => Promise<void>;
++
++/**
++ * The summary of one chunk: the summary model first when it is on, otherwise the chat model.
++ * Throws when the chunk cannot be summarized: an abort, a summary model that says the fallback is
++ * not possible, or a chat reply the output limit cut.
++ */
++export async function chunkSummaryCall(
++	chunk: ApiChatMessageData[],
++	prompt: string,
++	signal: AbortSignal,
++	useSummaryModel: boolean,
++	storeCall: ChunkStoreCall,
++	chatCall: ChunkChatCall
++): Promise<string> {
++	if (useSummaryModel) {
++		try {
++			return (await storeCall(chunk, prompt, signal)).summary;
++		} catch (error) {
++			if (isAbortError(error)) throw error;
++
++			if (error instanceof SummaryError && !error.fallback) throw error;
++		}
++	}
++
++	let text = '';
++	let cut = false;
++
++	await chatCall([...chunk, { content: prompt, role: MessageRole.USER }], {
++		onChunk: (piece: string) => {
++			text += piece;
++		},
++		onComplete: (finishReason?: string) => {
++			cut = finishReason === COMPACTION.FINISH_CUT;
++		}
++	});
++
++	if (cut) throw new Error('The output limit cut the compaction summary');
++
++	return text;
++}
+\ No newline at end of file
+diff --git a/ui/apps/chat/tests/unit/chunk-summary-call.test.ts b/ui/apps/chat/tests/unit/chunk-summary-call.test.ts
+new file mode 100644
+index 00000000..7a2e6251
+--- /dev/null
++++ b/ui/apps/chat/tests/unit/chunk-summary-call.test.ts
+@@ -0,0 +1,132 @@
++import { COMPACTION } from '#lib/constants/compaction.constants.ts';
++import { MessageRole } from '#lib/enums/index.ts';
++import { SummaryError } from '#lib/services/summary.ts';
++import type { ApiChatMessageData } from '#lib/types/index.ts';
++import { chunkSummaryCall, type ChunkChatCall, type ChunkStoreCall } from '#lib/utils/chunk-summary-call.ts';
++import { describe, expect, it } from 'vitest';
++
++const chunk: ApiChatMessageData[] = [{ content: 'older history', role: MessageRole.USER }];
++const signal = new AbortController().signal;
++
++/** The chat model must not be asked: the summary model answered, or the error must go up. */
++function neverChat(): ChunkChatCall {
++	return async () => {
++		throw new Error('the chat model should not have been asked');
++	};
++}
++
++/** The summary model must not be asked: it is off for this chunk. */
++function neverStore(): ChunkStoreCall {
++	return async () => {
++		throw new Error('the summary model should not have been asked');
++	};
++}
++
++function storeSaying(summary: string): ChunkStoreCall {
++	return async () => ({ model: 'small', summary });
++}
++
++function storeThrowing(error: Error): ChunkStoreCall {
++	return async () => {
++		throw error;
++	};
++}
++
++describe('chunkSummaryCall', () => {
++	it('lets the summary model write the chunk first, and does not ask the chat model', async () => {
++		const seen: { messages: ApiChatMessageData[]; prompt: string; signal: AbortSignal }[] = [];
++		const storeCall: ChunkStoreCall = async (messages, prompt, callSignal) => {
++			seen.push({ messages, prompt, signal: callSignal ?? new AbortController().signal });
++
++			return { model: 'small', summary: 'the chunk summary' };
++		};
++		const text = await chunkSummaryCall(chunk, 'summarize the chunk', signal, true, storeCall, neverChat());
++
++		expect(text).toBe('the chunk summary');
++		expect(seen).toEqual([{ messages: chunk, prompt: 'summarize the chunk', signal }]);
++	});
++
++	it('rethrows a SummaryError that says the fallback is not possible', async () => {
++		const error = new SummaryError('the summary model is still loading', 503, false);
++
++		await expect(
++			chunkSummaryCall(chunk, 'p', signal, true, storeThrowing(error), neverChat())
++		).rejects.toBe(error);
++	});
++
++	it('rethrows an abort', async () => {
++		const abort = new Error('The operation was aborted');
++
++		abort.name = 'AbortError';
++
++		await expect(
++			chunkSummaryCall(chunk, 'p', signal, true, storeThrowing(abort), neverChat())
++		).rejects.toBe(abort);
++	});
++
++	it('falls back to the chat model, with the prompt appended, when the summary model says the fallback is possible', async () => {
++		let asked: ApiChatMessageData[] = [];
++		const chatCall: ChunkChatCall = async (messages, handlers) => {
++			asked = messages;
++			handlers.onChunk('the chunk summary');
++			handlers.onComplete(undefined);
++		};
++		const text = await chunkSummaryCall(
++			chunk,
++			'summarize the chunk',
++			signal,
++			true,
++			storeThrowing(new SummaryError('no summary model is set up', 404, true)),
++			chatCall
++		);
++
++		expect(text).toBe('the chunk summary');
++		expect(asked).toEqual([...chunk, { content: 'summarize the chunk', role: MessageRole.USER }]);
++	});
++
++	it('asks the chat model when the summary model is off', async () => {
++		const chatCall: ChunkChatCall = async (_messages, handlers) => {
++			handlers.onChunk('the chunk summary');
++			handlers.onComplete(undefined);
++		};
++		const text = await chunkSummaryCall(chunk, 'p', signal, false, neverStore(), chatCall);
++
++		expect(text).toBe('the chunk summary');
++	});
++
++	it('throws when the output limit cut the reply', async () => {
++		const chatCall: ChunkChatCall = async (_messages, handlers) => {
++			handlers.onChunk('half a summary');
++			handlers.onComplete(COMPACTION.FINISH_CUT);
++		};
++
++		await expect(chunkSummaryCall(chunk, 'p', signal, false, neverStore(), chatCall)).rejects.toThrow(
++			'The output limit cut the compaction summary'
++		);
++	});
++
++	it('keeps the text and the cut flag local to each call', async () => {
++		let release: () => void = () => {};
++		const slowChat: ChunkChatCall = async (_messages, handlers) => {
++			handlers.onChunk('first summary');
++			await new Promise<void>((resolve) => {
++				release = resolve;
++			});
++			handlers.onComplete(undefined);
++		};
++		// the second call is cut while the first is still streaming: neither may see the other's pieces
++		const cutChat: ChunkChatCall = async (_messages, handlers) => {
++			handlers.onChunk('second summary');
++			handlers.onComplete(COMPACTION.FINISH_CUT);
++		};
++		const first = chunkSummaryCall(chunk, 'p', signal, false, neverStore(), slowChat);
++		const second = chunkSummaryCall(chunk, 'p', signal, false, neverStore(), cutChat);
++
++		release();
++
++		const [firstResult, secondResult] = await Promise.allSettled([first, second]);
++
++		expect(firstResult).toEqual({ status: 'fulfilled', value: 'first summary' });
++		expect(secondResult.status).toBe('rejected');
++	});
++});
+\ No newline at end of file

@@ -1,0 +1,132 @@
+{
+  "protocol": "Same brief text, same start commit, same turn limit, --effort medium, one fresh clone per model. First run uses the goal-level brief; after a failed run I add only what the failure shows and log it as assistance. Outcome = my own re-run of the tests plus planted breaks (explicit test paths). Compared branches are not merged until the owner has seen the report.",
+  "tasks": [
+    {
+      "id": "cli-effort",
+      "title": "--effort flag for margin-cli ask/chat",
+      "kind": "feature",
+      "repo": "q3",
+      "start": "9aad55b3",
+      "brief": "q3/BRIEF-effort.md",
+      "build": [],
+      "qwen": "done (6 runs)",
+      "muse": "todo"
+    },
+    {
+      "id": "c477-p4",
+      "title": "status line: two weak tests (judgement: nothing to add)",
+      "kind": "tests",
+      "repo": "q3",
+      "start": "5a837470",
+      "brief": "q3/BRIEF-c477d.md",
+      "build": [],
+      "qwen": "done (2 runs)",
+      "muse": "todo"
+    },
+    {
+      "id": "c477-p5",
+      "title": "status line: tool-name clean + dumb terminal",
+      "kind": "feature+tests",
+      "repo": "q3",
+      "start": "5a837470",
+      "brief": "q3/BRIEF-p5.md",
+      "build": [],
+      "qwen": "done (2 runs)",
+      "muse": "done (3 runs)"
+    },
+    {
+      "id": "c468d-A",
+      "title": "chunked summary review fixes A (3 small items)",
+      "kind": "fix",
+      "repo": "q1",
+      "start": "1492ac2d",
+      "brief": "q1/BRIEF-d3.md",
+      "build": [
+        "ui/lib/agent-core"
+      ],
+      "qwen": "done (1 run)",
+      "muse": "todo"
+    },
+    {
+      "id": "c468d-B",
+      "title": "chunk-summary callback into its own file + wiring",
+      "kind": "refactor+tests",
+      "repo": "q1",
+      "start": "28a74ece",
+      "brief": "q1/BRIEF-d4.md",
+      "build": [
+        "ui/lib/agent-core"
+      ],
+      "qwen": "done (2 runs)",
+      "muse": "todo"
+    },
+    {
+      "id": "c483",
+      "title": "Systems page hard-codes the model name Qwen",
+      "kind": "ui bug",
+      "repo": "main",
+      "start": "origin/main",
+      "brief": "BRIEF-c483.md",
+      "build": [],
+      "qwen": "todo",
+      "muse": "todo"
+    },
+    {
+      "id": "c468d-C",
+      "title": "mid-run merge step gets the goal and pins",
+      "kind": "logic",
+      "repo": "q1",
+      "start": "bbcad0ee",
+      "brief": "q1/BRIEF-d6.md",
+      "build": [
+        "ui/lib/agent-core"
+      ],
+      "qwen": "todo",
+      "muse": "todo"
+    },
+    {
+      "id": "c343-sheet",
+      "title": "#991 narrow-width sheet and must-fix desktop test",
+      "kind": "ui",
+      "repo": "c343-s7",
+      "start": "PR 991 head",
+      "brief": "to write",
+      "build": [],
+      "qwen": "todo",
+      "muse": "todo"
+    },
+    {
+      "id": "c481",
+      "title": "edit_file/write_file fail with no reason in headless runs",
+      "kind": "investigate+fix",
+      "repo": "main",
+      "start": "origin/main",
+      "brief": "to write",
+      "build": [],
+      "qwen": "todo",
+      "muse": "todo"
+    },
+    {
+      "id": "c479",
+      "title": "re-read the server's n_ctx before each run and after an overflow",
+      "kind": "logic",
+      "repo": "main",
+      "start": "origin/main",
+      "brief": "to write",
+      "build": [],
+      "qwen": "todo",
+      "muse": "todo"
+    }
+  ],
+  "configs": [
+    "muse Q8_0 ctx 131072 KV q8_0 (baseline)",
+    "muse KV f16",
+    "muse KV q4_0",
+    "muse Q4_K_M weights",
+    "muse + dflash drafter",
+    "qwen ctx 131072 KV q8_0 (baseline)",
+    "qwen ctx 262144",
+    "qwen ctx 524288",
+    "qwen KV f16"
+  ]
+}

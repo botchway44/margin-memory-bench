@@ -1,0 +1,41 @@
+diff --git a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+index 6af58dc3..4ab74120 100644
+--- a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+@@ -114,6 +114,7 @@ import {
+ } from '#lib/utils/pinned-facts.ts';
+ import { SvelteMap } from 'svelte/reactivity';
+ import { toast } from 'svelte-sonner';
++import { chunkSummaryCall } from '#lib/utils/chunk-summary-call.ts';
+ 
+ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+ 	chatReasoningStates = new SvelteMap<string, boolean>();
+diff --git a/ui/apps/chat/src/lib/utils/chunk-summary-call.ts b/ui/apps/chat/src/lib/utils/chunk-summary-call.ts
+new file mode 100644
+index 00000000..b41fcf9b
+--- /dev/null
++++ b/ui/apps/chat/src/lib/utils/chunk-summary-call.ts
+@@ -0,0 +1,23 @@
++import { SummaryError } from '#lib/services/summary.ts';
++import { isAbortError } from '#lib/utils/index.ts';
++import type { ApiChatMessageData } from '@margin/agent-core';
++
++export async function chunkSummaryCall(
++  chunk: ApiChatMessageData[],
++  prompt: string,
++  signal: AbortSignal,
++  summaryModelOn: boolean,
++  summarizeViaStore: (messages: ApiChatMessageData[], prompt: string, signal: AbortSignal) => Promise<{ summary: string }>,
++  chatModelCall: (chunk: ApiChatMessageData[], prompt: string, signal: AbortSignal) => Promise<string>
++): Promise<string> {
++  if (summaryModelOn) {
++    try {
++      return (await summarizeViaStore(chunk, prompt, signal)).summary;
++    } catch (error) {
++      if (isAbortError(error)) throw error;
++      if (error instanceof SummaryError && !error.fallback) throw error;
++    }
++  }
++
++  return await chatModelCall(chunk, prompt, signal);
++}

@@ -1,0 +1,269 @@
+diff --git a/ui/apps/margin-cli/src/chat-status.ts b/ui/apps/margin-cli/src/chat-status.ts
+index dfdb6872..ab27243c 100644
+--- a/ui/apps/margin-cli/src/chat-status.ts
++++ b/ui/apps/margin-cli/src/chat-status.ts
+@@ -8,6 +8,18 @@ const FRAMES = ["|", "/", "-", "\\"];
+  * First draw: text + newline. Redraw: save the cursor, up one line, clear it, write, restore the cursor (typed text stays). Erase: up one line and clear it.
+  */
+ export const ERASE_STATUS = "\x1b[1A\r\x1b[2K";
++
++// A tool name comes from the model and can carry escape sequences or control characters that would corrupt the terminal.
++// Drop ESC sequences (CSI, or ESC plus one character), then every control character (code < 32 or 127), then collapse whitespace.
++const ESC_SEQUENCE = /\x1b(?:\[[0-9;:<=>?]*[ -/]*[@-~]|[@-Z\\-_])/g;
++const CONTROL = /[\x00-\x1f\x7f]/g;
++
++/** the safe form of a tool name for the status line: cleaned, whitespace collapsed, at most 39 characters plus `…` (`tool` when nothing is left) */
++export function cleanToolName(name: string): string {
++  const cleaned = name.replace(ESC_SEQUENCE, "").replace(CONTROL, "").replace(/\s+/g, " ").trim();
++
++  return (cleaned.length > 40 ? `${cleaned.slice(0, 39)}…` : cleaned) || "tool";
++}
+ export const drawStatus = (text: string): string => `${text}\n`;
+ export const redrawStatus = (text: string): string => `\x1b7${ERASE_STATUS}${text}\x1b8`;
+ 
+@@ -84,7 +96,7 @@ export class StatusLine {
+   render(nowMs: number = this.now()): string | null {
+     if (this.hidden) return null;
+ 
+-    const doing = this.phase.kind === "tool" ? `running ${this.phase.name}` : "thinking";
++    const doing = this.phase.kind === "tool" ? `running ${cleanToolName(this.phase.name)}` : "thinking";
+     const frame = FRAMES[Math.floor((nowMs - this.startedAt) / 1000) % FRAMES.length] ?? "|";
+     const calls = this.toolCalls === 0 ? "" : ` · ${this.toolCalls} tool call${this.toolCalls === 1 ? "" : "s"}`;
+ 
+diff --git a/ui/apps/margin-cli/src/chat.ts b/ui/apps/margin-cli/src/chat.ts
+index 66633fbe..3d898bd1 100644
+--- a/ui/apps/margin-cli/src/chat.ts
++++ b/ui/apps/margin-cli/src/chat.ts
+@@ -19,6 +19,8 @@ export interface ChatDeps {
+   /** runs one `ask` command line and returns its exit code; its JSON lines go to `out` */
+   runTurn(argv: string[], out: (text: string) => void, lineReader: LineReader, err: (text: string) => void): Promise<number>;
+   write(text: string): void;
++  /** true on a dumb terminal (TERM=dumb): the status line never draws or erases, so no escape codes are written */
++  plain?: boolean;
+   /** the clock of the status line (tests give a fake one) */
+   now?: () => number;
+   /** calls `fn` every `ms` until the returned function is called (default: setInterval) */
+@@ -135,12 +137,14 @@ export async function runChat(chat: ChatDeps): Promise<number> {
+     // the status sits on its own line and the cursor on the line below it; once the person has typed a whole line ahead the cursor is further down, so the status is left alone (no redraw, no erase)
+     let drawn = false;
+     let frozen = false;
++    const plain = chat.plain === true;
+     const erase = (): void => {
+       if (reader.buffered() > 0) frozen = true;
+-      if (drawn && !frozen) chat.write(ERASE_STATUS);
++      if (drawn && !frozen && !plain) chat.write(ERASE_STATUS);
+       drawn = false;
+     };
+     const draw = (): void => {
++      if (plain) return;
+       if (reader.buffered() > 0) frozen = true;
+       if (frozen) return;
+ 
+diff --git a/ui/apps/margin-cli/src/cli.ts b/ui/apps/margin-cli/src/cli.ts
+index f3d3c5ab..6d763860 100644
+--- a/ui/apps/margin-cli/src/cli.ts
++++ b/ui/apps/margin-cli/src/cli.ts
+@@ -9,7 +9,7 @@ import { approvalSetup } from "./approval-setup.js";
+ import { parseGrants } from "./grants.js";
+ import { ConsolidationRefused, runConsolidate } from "./consolidate.js";
+ import { jsonLines, PARITY_NOT_COVERED, type EventSink, type RunStartEvent } from "./events.js";
+-import { runChat } from "./chat.js";
++import { runChat, type ChatDeps } from "./chat.js";
+ import type { LineReader } from "./line-reader.js";
+ import { liveFolders, LiveRefusal, refuseInside, refuseTracePath, refuseLiveModelUrl, refuseLiveUrl, refuseWorkingFolder } from "./guard.js";
+ import { readTurns, runIngest } from "./ingest.js";
+@@ -251,13 +251,7 @@ async function command(parsed: { command: string; flags: Flags }, deps: CliDeps,
+     const stack = await startStack({ backgroundJobs: true, shellGrants: grants });
+ 
+     try {
+-      return await runChat({
+-        deps,
+-        flags,
+-        runTurn: (argv, out, lineReader, err) => runCli(argv, { ...deps, err, lineReader, out }),
+-        storeUrl: stack.url,
+-        write: deps.err,
+-      });
++      return await runChat(chatOptions(deps, flags, stack.url));
+     } finally {
+       await stack.stop();
+     }
+@@ -295,6 +289,18 @@ async function command(parsed: { command: string; flags: Flags }, deps: CliDeps,
+   return parsed.command === "ask" ? ask(flags, deps, sink) : ingest(flags, deps, sink);
+ }
+ 
++/** The options `chat` hands to `runChat`: `plain` comes from the environment (TERM=dumb), so a dumb terminal never sees the status line drawn or erased. */
++export function chatOptions(deps: CliDeps, flags: Flags, storeUrl: string): ChatDeps {
++  return {
++    deps,
++    flags,
++    plain: deps.env?.TERM === "dumb",
++    runTurn: (argv, out, lineReader, err) => runCli(argv, { ...deps, err, lineReader, out }),
++    storeUrl,
++    write: deps.err,
++  };
++}
++
+ /** Runs one command line. Returns the exit code: 0 done, 1 failed, 2 usage, 4 refused. */
+ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+   const sink = jsonLines(deps.out);
+diff --git a/ui/apps/margin-cli/tests/unit/chat-loop.test.ts b/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
+index ad18c4c8..2a07030b 100644
+--- a/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
++++ b/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
+@@ -145,3 +145,39 @@ describe("chat slash commands that only show something", () => {
+     expect(t.shown.join("")).toContain("\x1b[2J");
+   });
+ });
++
++describe("chat on a dumb terminal (plain)", () => {
++  it("never draws or erases the status line, yet the normal lines and the summary still print", async () => {
++    const stdin = new PassThrough();
++    const shown: string[] = [];
++    const deps: CliDeps = { err: () => undefined, out: () => undefined, stdin, stdinIsTTY: true, stdoutIsTTY: true, untilStopped: async () => undefined };
++    const done = runChat({
++      deps,
++      every: () => () => undefined,
++      flags: new Flags(new Map()),
++      now: () => 0,
++      plain: true,
++      runTurn: async (_argv, out) => {
++        out(`${JSON.stringify({ event: "tool_call", name: "read_file" })}\n`);
++        out(`${JSON.stringify({ event: "answer", text: "done" })}\n`);
++
++        return 0;
++      },
++      storeUrl: "http://127.0.0.1:1",
++      write: (text) => shown.push(text),
++    });
++
++    stdin.write("hello\n");
++    await tick();
++    stdin.write("/quit\n");
++    await done;
++
++    const text = shown.join("");
++
++    expect(text).not.toContain("\x1b");
++    expect(text).not.toContain("thinking");
++    expect(text).toContain("· read_file");
++    expect(text).toContain("done");
++    expect(text).toContain("(0s · 1 tool call)");
++  });
++});
+diff --git a/ui/apps/margin-cli/tests/unit/chat-status.test.ts b/ui/apps/margin-cli/tests/unit/chat-status.test.ts
+index 3d7068f4..3a431856 100644
+--- a/ui/apps/margin-cli/tests/unit/chat-status.test.ts
++++ b/ui/apps/margin-cli/tests/unit/chat-status.test.ts
+@@ -1,6 +1,6 @@
+ import { PassThrough } from "node:stream";
+ import { describe, expect, it } from "vitest";
+-import { ERASE_STATUS, StatusLine, drawStatus, formatElapsed, redrawStatus } from "../../src/chat-status.js";
++import { ERASE_STATUS, StatusLine, cleanToolName, drawStatus, formatElapsed, redrawStatus } from "../../src/chat-status.js";
+ import { runChat } from "../../src/chat.js";
+ import { Flags } from "../../src/args.js";
+ import type { CliDeps } from "../../src/cli.js";
+@@ -65,6 +65,43 @@ describe("StatusLine", () => {
+   });
+ });
+ 
++describe("cleanToolName keeps a model-chosen tool name safe for the terminal", () => {
++  it("removes escape sequences and control characters", () => {
++    expect(cleanToolName("se\x1b[2Jarch\x00_file\x07\x1b[1A")).toBe("search_file");
++  });
++
++  it("collapses whitespace and trims", () => {
++    expect(cleanToolName("  read \t the\n file  ")).toBe("read the file");
++  });
++
++  it("cuts a name longer than 40 characters to 39 characters plus an ellipsis", () => {
++    const cut = cleanToolName("a".repeat(100));
++
++    expect(cut).toBe(`${"a".repeat(39)}…`);
++    expect(cut.length).toBe(40);
++    expect(cleanToolName("a".repeat(40))).toBe("a".repeat(40));
++  });
++
++  it("leaves a 10-character plain name unchanged", () => {
++    expect(cleanToolName("exec_shell")).toBe("exec_shell");
++  });
++
++  it("shows `tool` when nothing is left after cleaning", () => {
++    expect(cleanToolName("\x1b[2J\x07\x1b")).toBe("tool");
++    expect(cleanToolName("")).toBe("tool");
++  });
++
++  it("the status line draws the cleaned name, never a raw control character", () => {
++    const status = new StatusLine(() => 0);
++
++    status.onEvent(ev({ event: "tool_call", name: "se\x1b[2Jarch\x00_file\x07" }));
++    const line = status.render(0);
++
++    expect(line).toContain("running search_file");
++    expect(line).not.toMatch(/[\x00-\x1f\x7f]/);
++  });
++});
++
+ function chatWith(options: { tty: boolean; lines: string[]; ticks?: number; throwAfter?: boolean; typeAheadAfterFirst?: boolean }) {
+   const stdin = new PassThrough();
+   const shown: string[] = [];
+diff --git a/ui/apps/margin-cli/tests/unit/cli.test.ts b/ui/apps/margin-cli/tests/unit/cli.test.ts
+index 7a73c57e..65e1e2d0 100644
+--- a/ui/apps/margin-cli/tests/unit/cli.test.ts
++++ b/ui/apps/margin-cli/tests/unit/cli.test.ts
+@@ -1,4 +1,8 @@
++import { PassThrough } from "node:stream";
+ import { afterEach, describe, expect, it, vi } from "vitest";
++import { Flags } from "../../src/args.js";
++import { runChat } from "../../src/chat.js";
++import { chatOptions, type CliDeps } from "../../src/cli.js";
+ import { builderDouble } from "../helpers/builder-double.js";
+ import { run } from "../helpers/run.js";
+ 
+@@ -108,4 +112,47 @@ describe("the command line", () => {
+ 
+     expect(fetchSpy).not.toHaveBeenCalled();
+   });
++
++  // `chat` as a whole cannot run here cheaply (it starts a real stack), so this runs the options the chat command builds
++  // (`chatOptions`, where `plain` is read from the environment) through `runChat` itself, with a fake terminal.
++  it("TERM=dumb in the environment reaches the chat: with it the status line never draws or erases, and without it the same setup does", async () => {
++    async function chatOutput(env: Record<string, string | undefined> | undefined): Promise<string> {
++      const stdin = new PassThrough();
++      let written = "";
++      let tick: (() => void) | undefined;
++      const deps: CliDeps = { env, err: (text) => void (written += text), out: () => undefined, stdin, stdinIsTTY: true, stdoutIsTTY: true, untilStopped: async () => undefined };
++      const done = runChat({
++        ...chatOptions(deps, new Flags(new Map()), "http://127.0.0.1:1"),
++        every: (fn) => {
++          tick = fn;
++
++          return () => undefined;
++        },
++        runTurn: async () => {
++          tick?.();
++
++          return 0;
++        },
++      });
++
++      await new Promise((resolve) => setTimeout(resolve, 20));
++      stdin.write("hello\n");
++      await new Promise((resolve) => setTimeout(resolve, 20));
++      stdin.write("/quit\n");
++      await done;
++
++      return written;
++    }
++
++    const dumb = await chatOutput({ TERM: "dumb" });
++
++    expect(dumb).not.toContain("\x1b[1A\r\x1b[2K");
++    expect(dumb).not.toContain("\x1b");
++    expect(dumb).not.toContain("thinking");
++
++    const tty = await chatOutput({ TERM: "xterm-256color" });
++
++    expect(tty).toContain("thinking");
++    expect(tty).toContain("\x1b[1A\r\x1b[2K");
++  });
+ });

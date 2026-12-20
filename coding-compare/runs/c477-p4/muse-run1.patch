@@ -1,0 +1,26 @@
+diff --git a/ui/apps/margin-cli/src/chat-status.ts b/ui/apps/margin-cli/src/chat-status.ts
+index dfdb6872..16533ff3 100644
+--- a/ui/apps/margin-cli/src/chat-status.ts
++++ b/ui/apps/margin-cli/src/chat-status.ts
+@@ -82,7 +82,7 @@ export class StatusLine {
+ 
+   /** the one line to draw now (no clear codes), or null when nothing may be drawn */
+   render(nowMs: number = this.now()): string | null {
+-    if (this.hidden) return null;
++    // if (this.hidden) return null;
+ 
+     const doing = this.phase.kind === "tool" ? `running ${this.phase.name}` : "thinking";
+     const frame = FRAMES[Math.floor((nowMs - this.startedAt) / 1000) % FRAMES.length] ?? "|";
+diff --git a/ui/apps/margin-cli/src/chat.ts b/ui/apps/margin-cli/src/chat.ts
+index 66633fbe..934df3d1 100644
+--- a/ui/apps/margin-cli/src/chat.ts
++++ b/ui/apps/margin-cli/src/chat.ts
+@@ -137,7 +137,7 @@ export async function runChat(chat: ChatDeps): Promise<number> {
+     let frozen = false;
+     const erase = (): void => {
+       if (reader.buffered() > 0) frozen = true;
+-      if (drawn && !frozen) chat.write(ERASE_STATUS);
++      if (drawn) chat.write(ERASE_STATUS);
+       drawn = false;
+     };
+     const draw = (): void => {

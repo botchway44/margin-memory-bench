@@ -1,0 +1,260 @@
+diff --git a/ui/apps/margin-cli/README.md b/ui/apps/margin-cli/README.md
+index d638144a..a7a6369a 100644
+--- a/ui/apps/margin-cli/README.md
++++ b/ui/apps/margin-cli/README.md
+@@ -16,8 +16,8 @@ npm run test:e2e           # needs `uv`, and `llama-server` for tools.e2e.test.t
+ | `snapshot --data-dir SRC --to DST` | A copy of a STOPPED store's data folder, so one fed store can serve many runs: each starts its own `stack --data-dir` on its own copy. Stops nothing and refuses while a store holds SRC (the pid the store recorded is alive, or a process has `chats.db` open). The copy is checked and made whole: its SQLite files are opened (SQLite replays the log a killed store left), `PRAGMA wal_checkpoint(TRUNCATE)` and `integrity_check` run on the COPY, and the `-wal` and `-shm` files are dropped. SRC is never opened. Refuses a SRC with no marker, a live folder, and a DST that is not empty. Chat text written during the feed (the "Set working directory to ..." note, notebook lines) names the folder the chat was fed in; every copy holds the same text. |
+ | `seed --store URL --file chats.jsonl` | Writes chats and messages with the timestamps given, parent/child links and `currNode`. One chat per line: `{"id","name"?,"workspace"?,"createdAt"?,"messages":[{"role","content","timestamp"}]}`. A chat with no name is named from its first message. `workspace` puts chats in one project (the store gives every loose chat a workspace of its own, and `search_chats` only looks inside the asking chat's workspace). |
+ | `ingest --store URL --conv ID --file turns.jsonl --window N [--threshold T] [--preserve-steps N] [--preserve-tokens N] [--name TEXT] [--workspace NAME]` | Replays a chat turn by turn with NO chat model: before each user turn the app's auto-compaction check, the summary through `/api/summarize`, then the user and assistant text from the file, then the after-reply hooks (notebook sync, `POST /api/pins/observe`). **The app never takes this path** (its assistant text always comes from the model), so every event of it says `"feed":"ingest"`. |
+-| `ask --store URL --model URL --conv ID --question TEXT [...]` | One user turn through the harness loop with the tools below. Each assistant message it saves records `model` (the file name) and `modelPath` (the exact string the server reported), and none when the server named no model. Flags: `--trace FILE` (write the trace to this file instead of the default folder; same content, owner-only), `--no-trace` (no trace for this run), `--window N` (default: the model server's `/props`), `--threshold T`, `--date D` (what `get_datetime` answers), `--folder DIR` / `--no-cwd` (the current folder), `--tools files-write`, `--tools shell` (see "The headless shell"), `--no-search-chats`, `--settings FILE`, `--max-turns N`, `--dump-requests DIR`, `--model-name NAME`, `--workspace NAME`. |
+-| `chat [--folder DIR \| --no-cwd] [--tools v1\|files-write\|shell] [--model URL] [--conv NAME] [--shell-grant LIST] [--shell-approval ask\|auto\|all]` | An interactive chat in a terminal: starts a throwaway store, prompts `you>`, and sends each line as one turn of the same chat (`ask` in a loop; the history, notes and compaction carry on). Plain-text answers, tool calls as short lines. The model defaults to the shared live model on 8123 (a turn holds its single slot). Commands (one word each; a line with a path or more words is a message to the model): `/help`, `/status` (model, chat, folder, tools, approvals, turns), `/model`, `/chat`, `/folder`, `/new`, `/clear`, `/quit`. A mistyped one-word command is answered with "unknown command" and never sent to the model. Needs a terminal; `--shell-approval ask` works inside `chat` (the default with `--tools shell`): the `you>` prompt and the approval prompts read through one line reader, lines typed ahead are dropped before each approval prompt, a line typed while a turn runs is never an approval, and end of input or an abort refuses. `/new` starts a new chat in the same store. |
++| `ask --store URL --model URL --conv ID --question TEXT [...]` | One user turn through the harness loop with the tools below. Each assistant message it saves records `model` (the file name) and `modelPath` (the exact string the server reported), and none when the server named no model. Flags: `--effort low|medium|high` (caps the model's thinking at 512, 2,048 or 8,192 tokens; default: no cap), `--trace FILE` (write the trace to this file instead of the default folder; same content, owner-only), `--no-trace` (no trace for this run), `--window N` (default: the model server's `/props`), `--threshold T`, `--date D` (what `get_datetime` answers), `--folder DIR` / `--no-cwd` (the current folder), `--tools files-write`, `--tools shell` (see "The headless shell"), `--no-search-chats`, `--settings FILE`, `--max-turns N`, `--dump-requests DIR`, `--model-name NAME`, `--workspace NAME`. |
++| `chat [--folder DIR \| --no-cwd] [--tools v1\|files-write\|shell] [--model URL] [--conv NAME] [--shell-grant LIST] [--shell-approval ask\|auto\|all] [--effort low\|medium\|high]` | An interactive chat in a terminal: starts a throwaway store, prompts `you>`, and sends each line as one turn of the same chat (`ask` in a loop; the history, notes and compaction carry on). Plain-text answers, tool calls as short lines. The model defaults to the shared live model on 8123 (a turn holds its single slot). Commands (one word each; a line with a path or more words is a message to the model): `/help`, `/status` (model, chat, folder, tools, approvals, turns), `/model`, `/chat`, `/folder`, `/new`, `/clear`, `/quit`. A mistyped one-word command is answered with "unknown command" and never sent to the model. Needs a terminal; `--shell-approval ask` works inside `chat` (the default with `--tools shell`): the `you>` prompt and the approval prompts read through one line reader, lines typed ahead are dropped before each approval prompt, a line typed while a turn runs is never an approval, and end of input or an abort refuses. `/new` starts a new chat in the same store. |
+ | `consolidate --store URL --approved` | The `me/` consolidation (the scheduled "Learn from my chats" job). The app runs it once a day and only after the person approved it; this refuses without `--approved` AND when the store does not report the job as approved (the store checks its own signature). The job is looked up in the store, not named here. The benchmark does not use it. |
+ 
+ `--workspace NAME` (on `ask` and `ingest`): a NEW chat lands in the project NAME (made on first use, found by name after that, so a feed of many calls shares one project and `search_chats` finds across it). It applies only to a chat that does not exist yet; an existing chat stays where it is. The chat's folder is made inside the project. The flag is in the `run_start` flags.
+diff --git a/ui/apps/margin-cli/src/chat.ts b/ui/apps/margin-cli/src/chat.ts
+index 59844c40..c731a000 100644
+--- a/ui/apps/margin-cli/src/chat.ts
++++ b/ui/apps/margin-cli/src/chat.ts
+@@ -8,7 +8,7 @@ import { LineReader } from "./line-reader.js";
+ const MODEL_DEFAULT = "http://127.0.0.1:8123";
+ 
+ /** flags `chat` passes to every turn unchanged */
+-const PASS_STRING = ["folder", "tools", "window", "settings", "threshold", "max-turns", "model-name"] as const;
++const PASS_STRING = ["folder", "tools", "window", "settings", "threshold", "max-turns", "model-name", "effort"] as const;
+ 
+ export interface ChatDeps {
+   deps: CliDeps;
+diff --git a/ui/apps/margin-cli/src/cli.ts b/ui/apps/margin-cli/src/cli.ts
+index f6971024..5adfee3a 100644
+--- a/ui/apps/margin-cli/src/cli.ts
++++ b/ui/apps/margin-cli/src/cli.ts
+@@ -13,6 +13,7 @@ import { runChat } from "./chat.js";
+ import type { LineReader } from "./line-reader.js";
+ import { liveFolders, LiveRefusal, refuseInside, refuseTracePath, refuseLiveModelUrl, refuseLiveUrl, refuseWorkingFolder } from "./guard.js";
+ import { readTurns, runIngest } from "./ingest.js";
++import { parseEffort } from "./effort.js";
+ import { createRealBuilder } from "./real-builder.js";
+ import type { RequestBuilder } from "./request-builder.js";
+ import { dataDir } from "./datadir.js";
+@@ -30,8 +31,8 @@ import { versions } from "./versions.js";
+ export const EXIT: Record<"ok" | "failed" | "usage" | "refused" | "compactionFailed", number> = { compactionFailed: 5, failed: 1, ok: 0, refused: 4, usage: 2 };
+ 
+ const SPECS: Record<string, FlagSpec> = {
+-  chat: { "conv": "string", "folder": "string", "max-turns": "number", "model": "string", "model-name": "string", "no-cwd": "boolean", "no-search-chats": "boolean", "settings": "string", "shell-approval": "string", "shell-grant": "list", "threshold": "number", "tools": "string", "window": "number" },
+-  ask: { "conv": "string", "date": "string", "dump-requests": "string", "trace": "string", "no-trace": "boolean", "folder": "string", "max-turns": "number", "model": "string", "model-name": "string", "no-cwd": "boolean", "no-search-chats": "boolean", "approval-channel": "string", "approval-timeout": "number", "question": "string", "settings": "string", "shell-approval": "string", "store": "string", "threshold": "number", "tools": "string", "window": "number", "workspace": "string" },
++  chat: { "conv": "string", "effort": "string", "folder": "string", "max-turns": "number", "model": "string", "model-name": "string", "no-cwd": "boolean", "no-search-chats": "boolean", "settings": "string", "shell-approval": "string", "shell-grant": "list", "threshold": "number", "tools": "string", "window": "number" },
++  ask: { "conv": "string", "effort": "string", "date": "string", "dump-requests": "string", "trace": "string", "no-trace": "boolean", "folder": "string", "max-turns": "number", "model": "string", "model-name": "string", "no-cwd": "boolean", "no-search-chats": "boolean", "approval-channel": "string", "approval-timeout": "number", "question": "string", "settings": "string", "shell-approval": "string", "store": "string", "threshold": "number", "tools": "string", "window": "number", "workspace": "string" },
+   consolidate: { approved: "boolean", store: "string", "wait-seconds": "number" },
+   ingest: { conv: "string", file: "string", name: "string", "preserve-steps": "number", "preserve-tokens": "number", settings: "string", start: "number", store: "string", threshold: "number", window: "number", workspace: "string" },
+   seed: { file: "string", store: "string" },
+@@ -69,8 +70,8 @@ function runStart(command: string, flags: Flags, extra: Partial<RunStartEvent> =
+   return { cli: "margin-cli", command, event: "run_start", flags: flags.entries(), notCovered: PARITY_NOT_COVERED, versions: versions(), ...extra };
+ }
+ 
+-async function builderFor(store: StoreClient, deps: CliDeps): Promise<RequestBuilder> {
+-  return deps.builder ?? createRealBuilder({ principles: await store.defaultPrinciples() });
++export async function builderFor(store: StoreClient, deps: CliDeps, effort?: string): Promise<RequestBuilder> {
++  return deps.builder ?? createRealBuilder({ effort, principles: await store.defaultPrinciples() });
+ }
+ 
+ /** `--threshold` is a share of the window. */
+@@ -153,7 +154,7 @@ async function askWith(flags: Flags, deps: CliDeps, sink: EventSink, groups: { w
+   if (!window) throw new Error(`could not read the model's window from ${modelUrl}/props: pass --window N`);
+ 
+   const settings = await loadSettings(store, flags.string("settings"));
+-  const builder = await builderFor(store, deps);
++  const builder = await builderFor(store, deps, parseEffort(flags.string("effort")));
+   const result = await runAsk({
+     builder,
+     clock: clockFor(flags.string("date")),
+@@ -203,7 +204,7 @@ async function ingest(flags: Flags, deps: CliDeps, sink: EventSink): Promise<num
+ 
+   if (!compaction) throw new UsageError("compaction is switched off in the saved settings (compactionAuto): pass --threshold to replay with it");
+ 
+-  const builder = await builderFor(store, deps);
++  const builder = await builderFor(store, deps, parseEffort(flags.string("effort")));
+   const conv = flags.require("conv");
+ 
+   for (const ignored of ignoredSettings(settings)) sink.emit(ignored);
+diff --git a/ui/apps/margin-cli/src/effort.ts b/ui/apps/margin-cli/src/effort.ts
+new file mode 100644
+index 00000000..eb3940ff
+--- /dev/null
++++ b/ui/apps/margin-cli/src/effort.ts
+@@ -0,0 +1,13 @@
++// The --effort flag: the reasoning effort of the run. Only the three levels that carry a thinking token budget are allowed; anything else is a usage error.
++import { UsageError } from "./args.js";
++
++const LEVELS: ReadonlySet<string> = new Set(["low", "medium", "high"]);
++
++// The value of --effort: undefined stays undefined (no budget), the three levels pass through, anything else is refused.
++export function parseEffort(value: string | undefined): string | undefined {
++  if (value === undefined) return undefined;
++
++  if (LEVELS.has(value)) return value;
++
++  throw new UsageError("--effort must be low, medium or high");
++}
+diff --git a/ui/apps/margin-cli/tests/unit/chat-loop.test.ts b/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
+index ad18c4c8..14d5b3a1 100644
+--- a/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
++++ b/ui/apps/margin-cli/tests/unit/chat-loop.test.ts
+@@ -7,7 +7,7 @@ import type { LineReader } from "../../src/line-reader.js";
+ 
+ const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+ 
+-function setup(turn: (argv: string[], reader: LineReader, n: number) => Promise<void>) {
++function setup(turn: (argv: string[], reader: LineReader, n: number) => Promise<void>, flags: Flags = new Flags(new Map())) {
+   const stdin = new PassThrough();
+   const shown: string[] = [];
+   const argvs: string[][] = [];
+@@ -15,7 +15,7 @@ function setup(turn: (argv: string[], reader: LineReader, n: number) => Promise<
+   const deps: CliDeps = { err: () => undefined, out: () => undefined, stdin, stdinIsTTY: true, stdoutIsTTY: true, untilStopped: async () => undefined };
+   const done = runChat({
+     deps,
+-    flags: new Flags(new Map()),
++    flags,
+     runTurn: async (argv, _out, reader) => {
+       argvs.push(argv);
+       readers.push(reader);
+@@ -145,3 +145,21 @@ describe("chat slash commands that only show something", () => {
+     expect(t.shown.join("")).toContain("\x1b[2J");
+   });
+ });
++
++describe("chat passes flags through to every turn", () => {
++  it("--effort low is sent with every turn", async () => {
++    const flags = new Flags(new Map<string, string | number | boolean | string[]>([["effort", "low"]]));
++    const t = setup(async () => undefined, flags);
++
++    t.stdin.write("hi\n");
++    await tick();
++    t.stdin.write("/quit\n");
++    await t.done;
++
++    expect(t.argvs.length).toBe(1);
++    const argv = t.argvs[0] ?? [];
++
++    expect(argv.includes("--effort")).toBe(true);
++    expect(argv[argv.indexOf("--effort") + 1]).toBe("low");
++  });
++});
+diff --git a/ui/apps/margin-cli/tests/unit/cli.test.ts b/ui/apps/margin-cli/tests/unit/cli.test.ts
+index 7a73c57e..86337661 100644
+--- a/ui/apps/margin-cli/tests/unit/cli.test.ts
++++ b/ui/apps/margin-cli/tests/unit/cli.test.ts
+@@ -18,6 +18,20 @@ describe("the command line", () => {
+     expect(ask.stdout).toBe("");
+   });
+ 
++  it("--effort max is a usage error: the three levels are low, medium and high (exit 2)", async () => {
++    const { fakeStore } = await import("../helpers/fake-store.js");
++    const store = await fakeStore({ "GET /api/prefs": { body: {} }, "GET /api/ui-token": { body: { token: "t" } } });
++
++    try {
++      const ran = await run(["ask", "--store", store.url, "--model", "http://127.0.0.1:41001", "--conv", "c", "--question", "q", "--window", "1000", "--effort", "max"], { builder: builderDouble() });
++
++      expect(ran.code).toBe(2);
++      expect(ran.stderr).toContain("--effort must be low, medium or high");
++    } finally {
++      await store.close();
++    }
++  });
++
+   it("a date that is not a date is a usage error", async () => {
+     const ran = await run(["ask", "--store", "http://127.0.0.1:41000", "--model", "http://127.0.0.1:41001", "--conv", "c", "--question", "q", "--date", "someday"], { builder: builderDouble() });
+ 
+diff --git a/ui/apps/margin-cli/tests/unit/effort.test.ts b/ui/apps/margin-cli/tests/unit/effort.test.ts
+new file mode 100644
+index 00000000..823edd11
+--- /dev/null
++++ b/ui/apps/margin-cli/tests/unit/effort.test.ts
+@@ -0,0 +1,86 @@
++// --effort: the flag's value is parsed (effort.ts) and reaches the model call as a thinking token budget (thinking_budget_tokens, body.ts).
++import { describe, expect, it } from "vitest";
++import { builderFor, type CliDeps } from "../../src/cli.js";
++import { parseEffort } from "../../src/effort.js";
++import { createCliInference } from "../../src/inference.js";
++import { createRealBuilder } from "../../src/real-builder.js";
++import type { ChatContext, RequestBuilder } from "../../src/request-builder.js";
++import type { StoreClient } from "../../src/store-client.js";
++
++function sse(...chunks: unknown[]): string {
++  return chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n";
++}
++
++const notes = { aliases: [], allowed: [], dataDir: null, episodesDir: null, folderText: "FOLDER", project: false, text: "MEMORY" };
++const context: ChatContext = { conversationId: "c", notes, pinned: "PINS", settings: { backend_sampling: false }, windowTokens: null };
++
++describe("parseEffort", () => {
++  it("keeps undefined and the three levels", () => {
++    expect(parseEffort(undefined)).toBeUndefined();
++    expect(parseEffort("low")).toBe("low");
++    expect(parseEffort("medium")).toBe("medium");
++    expect(parseEffort("high")).toBe("high");
++  });
++
++  it("refuses anything else as a usage error", () => {
++    expect(() => parseEffort("max")).toThrow("--effort must be low, medium or high");
++    expect(() => parseEffort("HIGH")).toThrow("--effort must be low, medium or high");
++    expect(() => parseEffort("")).toThrow("--effort must be low, medium or high");
++  });
++});
++
++describe("--effort low reaches the request body", () => {
++  async function bodyFor(effort?: string): Promise<string> {
++    const bodies: string[] = [];
++    const fetchImpl = (async (_url: unknown, init: { body: string }) => {
++      bodies.push(init.body);
++
++      return new Response(sse({ choices: [{ delta: { content: "ok" }, index: 0 }] }, { choices: [{ delta: {}, finish_reason: "stop", index: 0 }] }), { headers: { "content-type": "text/event-stream" } });
++    }) as unknown as typeof fetch;
++    const client = createCliInference({ builder: createRealBuilder({ effort, principles: "P" }), context, fetchImpl, modelUrl: "http://127.0.0.1:1", recorder: { record: () => {} } });
++
++    for await (const event of client.stream({ messages: [{ content: "go", role: "user" }], tools: [] } as never)) void event;
++
++    expect(bodies).toHaveLength(1);
++
++    return bodies[0] ?? "";
++  }
++
++  it("sends the thinking budget of 512 tokens for low", async () => {
++    expect(JSON.parse(await bodyFor("low"))).toMatchObject({ thinking_budget_tokens: 512 });
++  });
++
++  it("sends no budget field without the flag", async () => {
++    expect(JSON.parse(await bodyFor())).not.toHaveProperty("thinking_budget_tokens");
++  });
++});
++
++describe("builderFor carries --effort", () => {
++  // a store fake with no socket: only the one call builderFor makes (cli.ts)
++  const fakeStore = { defaultPrinciples: async () => "P" } as unknown as StoreClient;
++  const deps: CliDeps = { err: () => {}, out: () => {}, untilStopped: async () => {} };
++
++  async function bodyFor(builder: RequestBuilder): Promise<string> {
++    const bodies: string[] = [];
++    const fetchImpl = (async (_url: unknown, init: { body: string }) => {
++      bodies.push(init.body);
++
++      return new Response(sse({ choices: [{ delta: { content: "ok" }, index: 0 }] }, { choices: [{ delta: {}, finish_reason: "stop", index: 0 }] }), { headers: { "content-type": "text/event-stream" } });
++    }) as unknown as typeof fetch;
++    const client = createCliInference({ builder, context, fetchImpl, modelUrl: "http://127.0.0.1:1", recorder: { record: () => {} } });
++
++    for await (const event of client.stream({ messages: [{ content: "go", role: "user" }], tools: [] } as never)) void event;
++
++    expect(bodies).toHaveLength(1);
++
++    return bodies[0] ?? "";
++  }
++
++  it("sends the thinking budget of 512 tokens that --effort low asks for", async () => {
++    expect(JSON.parse(await bodyFor(await builderFor(fakeStore, deps, "low")))).toMatchObject({ thinking_budget_tokens: 512 });
++  });
++
++  it("sends no budget field without --effort", async () => {
++    expect(JSON.parse(await bodyFor(await builderFor(fakeStore, deps)))).not.toHaveProperty("thinking_budget_tokens");
++  });
++});

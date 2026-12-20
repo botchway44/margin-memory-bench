@@ -1,0 +1,37 @@
+diff --git a/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts b/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
+index 4a61ee2a..f95a86db 100644
+--- a/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
++++ b/ui/apps/margin-cli/tests/unit/midrun-chat-fallback.test.ts
+@@ -62,7 +62,7 @@ describe("mid-run summary when the store leaves it to the chat model", () => {
+     // The older part (eight 12_000-char tool results, about 27k tokens) is bigger than the 15_000-token summary
+     // window, so it is summarized in chunks first and the chunk summaries merged in the final call (C-468 D);
+     // every one of those calls falls back to the chat model when the store leaves it to that (503).
+-    expect(requests.length).toBeGreaterThanOrEqual(3);
++    expect(requests).toHaveLength(3);
+ 
+     for (const request of requests) {
+       expect(request.url).toBe("http://127.0.0.1:9/v1/chat/completions");
+diff --git a/ui/lib/agent-core/src/chunked-summary.ts b/ui/lib/agent-core/src/chunked-summary.ts
+index 9b12ce97..a9c1f821 100644
+--- a/ui/lib/agent-core/src/chunked-summary.ts
++++ b/ui/lib/agent-core/src/chunked-summary.ts
+@@ -86,7 +86,8 @@ export async function reduceForSummary(
+ 	const system = estimateRequestTokens(messages.slice(0, lead)) * 2 <= limitTokens ? messages.slice(0, lead) : [];
+ 	const body = messages.slice(system.length);
+ 	// the limit already leaves the window's headroom; the instruction and the system messages still come off each chunk
+-	const budget = Math.max(1, limitTokens - promptTokens(prompt) - estimateRequestTokens(system));
++	const rawBudget = Math.max(1, limitTokens - promptTokens(prompt) - estimateRequestTokens(system));
++	const budget = Math.max(rawBudget, Math.floor(limitTokens * 0.25));
+ 	let current = body;
+ 
+ 	for (let round = 0; round < MAX_SUMMARY_ROUNDS; round++) {
+@@ -103,6 +104,9 @@ export async function reduceForSummary(
+ 		for (const [index, chunk] of chunks.entries()) {
+ 			// a chunk that is one huge message is cut to fit (the same last resort as a single call)
+ 			const text = await summarizeChunk(fitForSummary([...system, ...chunk], limitTokens));
++			if (!text || text.trim().length === 0) {
++				throw new Error(`The summary of part ${index + 1} was empty`);
++			}
+ 
+ 			summaries.push({ content: CHUNK_SUMMARY_LABEL(index + 1, chunks.length) + text, role: MessageRole.USER });
+ 		}
