@@ -1,0 +1,35 @@
+{
+ "pairs": 58,
+ "placements": 3828,
+ "lengths_tokens": [
+  1000,
+  2000,
+  4000,
+  8000,
+  16000,
+  32000
+ ],
+ "depths": [
+  0.0,
+  0.1,
+  0.2,
+  0.3,
+  0.4,
+  0.5,
+  0.6,
+  0.7,
+  0.8,
+  0.9,
+  1.0
+ ],
+ "chunk_chars": 900,
+ "chars_per_token": 4,
+ "seconds": 315.28828983398853,
+ "embedder_shortened_texts": 0,
+ "llama_server": "built with AppleClang 21.0.0.21000401 for Darwin arm64",
+ "python": "3.12.13",
+ "margin_repo_commit": "41129b56723d04f522834da906abb40e6447c2dc",
+ "margin_cli_version": "not used",
+ "depth": 50,
+ "seed": 20261217
+}

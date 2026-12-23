@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from margin_bench.retrieval.arms import Fts5Arm
-from margin_bench.retrieval.arms_dense import FUSE_DEPTH, DenseArm, rrf
+from margin_bench.retrieval.arms_dense import FUSE_DEPTH, DenseArm, Embedder, rrf
 from margin_bench.retrieval.longmemeval import Question
 
 DEPTH = FUSE_DEPTH  # 50: what each list contributes to the fusion; ranks beyond it are not kept
@@ -46,7 +46,7 @@ class DepthFts5Arm(Fts5Arm):
 class FastDenseArm(DenseArm):
     """`DenseArm` with the same vectors and the same cosine, scored with `math.sumprod` (about 10x faster than the zip loop); the result is cut to its first `depth`."""
 
-    def __init__(self, embedder, depth: int = DEPTH) -> None:  # noqa: ANN001 (an Embedder, or a test double with .spec and .docs/.query)
+    def __init__(self, embedder: Embedder, depth: int = DEPTH) -> None:
         super().__init__(embedder)
         self.depth = depth
         self._flat: list[array[float]] = []
@@ -189,4 +189,4 @@ def group_by(rows: Iterable[dict[str, object]], key: Callable[[dict[str, object]
     out: dict[object, list[dict[str, object]]] = {}
     for row in rows:
         out.setdefault(key(row), []).append(row)
-    return dict(sorted(out.items(), key=lambda kv: str(kv[0])))
+    return dict(sorted(out.items(), key=lambda kv: (0, kv[0], "") if isinstance(kv[0], (int, float)) else (1, 0, str(kv[0]))))
