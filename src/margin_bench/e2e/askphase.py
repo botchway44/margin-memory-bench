@@ -56,6 +56,9 @@ def note_request_fields(ctx: Context, arm: str, dump: Path) -> None:
     _NOTED.add(token)
 
 
+ENDED_EARLY = ("turn_limit", "loop", "stalled")  # run_end exit words of a run that stopped before a final answer; the text printed so far (possibly none) is scored as it is
+
+
 def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, servers: Servers) -> Result:
     question, mode, window = job.question, job.mode, job.window
     key = Key(question.id, mode, window, arm, ctx.background_jobs)
@@ -99,8 +102,9 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     finally:
         cli.stop_stack(stack)
     answers = asked.of_kind("answer")
-    if asked.exit_code not in (0, 5) or not answers:
-        ends = asked.of_kind("run_end")
+    ends = asked.of_kind("run_end")
+    early = bool(ends) and get_str(ends[-1], "exit") in ENDED_EARLY  # a stop the model caused (turn limit, a loop, a stall) is a recorded outcome, never an infrastructure failure
+    if not early and (asked.exit_code not in (0, 5) or not answers):
         detail = f"; run_end: {json.dumps(ends[-1], sort_keys=True)[:400]}" if ends else f"; events: {[e.get('event') for e in asked.events][-8:]}"
         raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event") + detail, asked.exit_code, asked.stderr)
     note_request_fields(ctx, arm, dump)
@@ -113,7 +117,8 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
 def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[str, object], arm: str, asked: CliRun, snap: CliRun, snapshot_sha: str,
             stack_argv: tuple[str, ...], run_start: str, retrieval: dict[str, object], dump: Path) -> Result:
     end = (asked.of_kind("run_end") or [{}])[-1]
-    answer_event = asked.of_kind("answer")[-1]
+    answer_event = (asked.of_kind("answer") or [{}])[-1]  # an ended-early run may have printed no answer text at all
+    final_flag = answer_event.get("final")  # the CLI says whether the text is a real final answer or the last text before a stop; older CLIs do not send it
     compactions_raw = fed.get("compactions")
     feed_compactions = [as_dict_row(c) for c in compactions_raw] if isinstance(compactions_raw, list) else []
     failed = get_int(fed, "compaction_failed") + sum(get_int(e, "compactionFailed") for e in asked.of_kind("run_end"))
@@ -128,7 +133,7 @@ def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[
     padded = fed.get("padded")
     return Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=run_start, qid=question.id, qtype=question.type, abstention=question.abstention,
-        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"),
+        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"), ended_early=get_str(end, "exit") in ENDED_EARLY, answer_final=final_flag if isinstance(final_flag, bool) else None,
         cli_exit_code=asked.exit_code, tool_calls=tool_calls_of([asked]), compactions=[*feed_compactions, *compactions_of("ask", asked)], compaction_failed=failed,
         feed_events=get_int(fed, "feed_events"), padded_turns=[str(p) for p in padded] if isinstance(padded, list) else [], prompt_n=get_int(answer_event, "promptN"),
         predicted_n=get_int(answer_event, "predictedN"), request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],

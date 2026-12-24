@@ -75,6 +75,8 @@ class Result:
     snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)
     fed_store_sha256: str = ""  # hash of the fed folder itself, after the feed
     request_hashes_normalised: list[str] = field(default_factory=list)  # the same bodies hashed with the work folder replaced by $WORK: equal across repeats in different folders
+    ended_early: bool = False  # run_end exit was turn_limit, loop or stalled: a model outcome, scored by the judge as printed (usually wrong), never retried or dropped
+    answer_final: bool | None = None  # the `final` field of the CLI's answer event (true: a real final answer, false: the last text before a stop); None when the CLI does not send it
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 
