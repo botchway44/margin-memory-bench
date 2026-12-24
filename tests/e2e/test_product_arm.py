@@ -110,6 +110,7 @@ def test_every_result_records_the_arm_the_search_mode_the_model_the_server_and_t
     versions = got["versions"]
     assert isinstance(versions, dict) and got["arm"] == ARM
     retrieval = versions["retrieval"]
+    assert isinstance(retrieval, dict) and isinstance(retrieval.pop("index_wait_seconds"), float)  # how long the index wait took, to check the 600 s limit over a long run
     assert retrieval == {"active": ARM, "arm": ARM, "MARGIN_SEARCH": "hybrid", "proxy": False, "embedding_model": "bge-small", "embedding_file": "bge-small-en-v1.5-q8_0.gguf",
                          "embedding_sha256": "e" * 64, "embedding_server_version": "version: 1 (abc)", "index_status": DONE}
 

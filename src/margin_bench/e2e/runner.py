@@ -30,7 +30,8 @@ class FeedFailed(RuntimeError):
 
 
 class AskFailed(RuntimeError):
-    """`ask` exited with a code other than 0 or 5, or printed no `answer` event: there is no answer to score (a failed ask must never become an empty 'no')."""
+    """`ask` exited with a code other than 0 or 5, or printed no `answer` event, and its run_end is not turn_limit, loop or stalled: there is no answer to score, so an infrastructure failure is never turned into an empty 'no'.
+    A run that ended early (turn_limit, loop, stalled) is NOT this error: it is a recorded model outcome, flagged `ended_early` in its result file."""
 
     def __init__(self, message: str, exit_code: int, stderr: str) -> None:
         super().__init__(message)

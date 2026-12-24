@@ -44,6 +44,7 @@ class Outcomes:
     unjudged: dict[Cell, list[str]] = field(default_factory=dict)
     judge_errors: dict[Cell, list[str]] = field(default_factory=dict)  # the judge's reply was unusable (verdict `path: "error"`): left out and counted
     failed: dict[Cell, list[str]] = field(default_factory=dict)  # dropped after two failed attempts: a record in failed/, no result file
+    ended: dict[Cell, int] = field(default_factory=dict)  # answers whose run ended early (turn_limit, loop, stalled): a recorded model outcome, counted per cell
     attempted: dict[Cell, int] = field(default_factory=dict)  # result files plus dropped records of the cell: the denominator of the share dropped
 
     def attempted_of(self, key: Cell) -> int:
@@ -71,7 +72,7 @@ class Outcomes:
     def restricted(self) -> Outcomes:
         """The same outcomes with every cell cut to the common question set."""
         keep, _ = self.common()
-        return Outcomes({k: {q: o for q, o in v.items() if q in keep} for k, v in self.cells.items()}, unjudged=self.unjudged, judge_errors=self.judge_errors, failed=self.failed, attempted=self.attempted)
+        return Outcomes({k: {q: o for q, o in v.items() if q in keep} for k, v in self.cells.items()}, unjudged=self.unjudged, judge_errors=self.judge_errors, failed=self.failed, attempted=self.attempted, ended=self.ended)
 
     def arms(self) -> list[str]:
         return sorted({k[0] for k in self.cells})
@@ -103,6 +104,8 @@ def load(work: Path, label: str = "official", background: str = "off", repeat: i
         key: Cell = (arm, int(mode_dir.removeprefix("mode")), int(window_dir))
         out.attempted[key] = out.attempted.get(key, 0) + 1
         result = as_dict(json.loads(path.read_text(encoding="utf-8")), str(path))
+        if result.get("ended_early") is True:
+            out.ended[key] = out.ended.get(key, 0) + 1
         verdict_path = work / "judged" / path.relative_to(work / "results")
         if not verdict_path.is_file():
             out.unjudged.setdefault(key, []).append(parsed[0])

@@ -10,6 +10,8 @@ import pytest
 from margin_bench.e2e import memcheck, run, servers
 from margin_bench.e2e.testing import TINY
 
+from .fakecli_helpers import pretend_built_margin
+
 GB = 1 << 30
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                               100000.
@@ -82,6 +84,7 @@ def test_a_real_run_is_refused_before_any_server_starts(tmp_path: Path, monkeypa
     chat, summary = model(tmp_path, 100), tmp_path / "s.gguf"
     summary.write_bytes(b"x" * 100)
     monkeypatch.setattr(memcheck, "read_memory", lambda: memcheck.Memory(48 * GB, 10, 0, 0))
+    pretend_built_margin(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="memory"):
         run.main(["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(TINY), "--ids", "q1", "--mode", "1", "--window", "4096", "--servers", "real", "--qwen", str(chat),
                   "--summary-model", str(summary), "--memory-margin-gb", "0"])
@@ -155,6 +158,7 @@ def test_a_real_run_with_unreadable_memory_exits_with_the_message(tmp_path: Path
         raise memcheck.MemoryRefused("cannot read memory: vm_stat is not available")
 
     monkeypatch.setattr(memcheck, "read_memory", unreadable)
+    pretend_built_margin(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="vm_stat"):
         run.main(["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(TINY), "--ids", "q1", "--mode", "1", "--window", "4096", "--servers", "real", "--qwen", str(chat),
                   "--summary-model", str(summary), "--allow-revealing-path", "--min-free-disk-gb", "0"])
