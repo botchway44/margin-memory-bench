@@ -48,3 +48,15 @@ def table(outcomes: Outcomes) -> list[list[str]]:
             if outcomes.attempted_of(key) and (arm not in REFERENCE_ARMS or mode == 1):
                 rows.append([arm, str(mode), f"{window // 1024}K", share(outcomes, key)])
     return rows
+
+
+def ended_table(outcomes: Outcomes) -> list[list[str]]:
+    """Rows `[arm, mode, window, ended early / answers]`: runs that stopped at the turn limit, in a loop or stalled, per cell. Empty when there are none."""
+    rows: list[list[str]] = []
+    for mode, window in cells_of(outcomes):
+        for arm in ORDER:
+            key = cell(arm, mode, window)
+            n = outcomes.ended.get(key, 0)
+            if n and (arm not in REFERENCE_ARMS or mode == 1):
+                rows.append([arm, str(mode), f"{window // 1024}K", f"{n}/{outcomes.attempted_of(key)}"])
+    return rows

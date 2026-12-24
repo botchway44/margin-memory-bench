@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import sys
 import time
@@ -33,6 +34,7 @@ from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
 from .procs import ProcessManager
 from .product import ARM as PRODUCT_ARM
 from .product import SEARCH_ENV
+from .redact import portable
 from .results import Key, ResultStore
 from .runner import Context, cli_commit
 from .sampler import Sampler
@@ -63,7 +65,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--min-free-disk-gb", type=float, default=memcheck.DEFAULT_MIN_FREE_DISK_GB, help="refuse to start with less free disk than this where --work is (default 50; 0 = no check)")
     p.add_argument("--repo", "--margin-repo", dest="repo", type=Path, help="a Margin checkout whose store/ margin-cli stack runs (default: $MARGIN_REPO, else the one holding the CLI)")
     p.add_argument("--s5", action="store_true", help="use the margin-cli flags of slice S5 (ingest --workspace); off until S5 is merged")
-    p.add_argument("--node", default="node")
+    p.add_argument("--node", default="node", help="the node program; a real run resolves it to an absolute path and records it in run.json's notes")
+    p.add_argument("--expect-max-turns", type=int, default=None, help="refuse to start unless the CLI's built-in turn limit (DEFAULT_MAX_TURNS in dist/cli.js) equals this; recorded in the config")
     p.add_argument("--phase", choices=("feed", "ask", "both"), default="both", help="feed: build the stores with the summary model alone; ask: answer from copies of them with the chat model; both: feed then ask, window by window")
     p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question AND arm order (reverse: last question first, hybrid before margin); repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
@@ -161,14 +164,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    build = {**buildinfo.bench_state(), **buildinfo.cli_build(args.cli, args.node)}  # in the hash: a resume on another benchmark commit, dirty tree, Margin build or Node is refused
+    repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
+    node = args.node
+    if spec.kind == "real":
+        try:
+            ui = buildinfo.check_layout(args.cli)
+        except buildinfo.BuildLayoutError as error:
+            raise SystemExit(f"refused to start: {error}") from error
+        repo = repo or ui.parent
+        node = shutil.which(args.node) or args.node
+        if not Path(node).is_absolute():
+            raise SystemExit(f"refused to start: --node {args.node!r} was not found on the PATH")
+    build = {**buildinfo.bench_source(), **buildinfo.cli_build(args.cli, node), **buildinfo.margin_state(repo)}  # in the hash: the benchmark source, the Margin build and whether its checkout is dirty, Node
     if spec.kind == "real":
         build["embedding_sha256"] = embedding_sha256()
+        if build["max_turns"] is None:
+            raise SystemExit("refused to start: the CLI's DEFAULT_MAX_TURNS could not be read from dist/cli.js (a Margin build this runner does not understand)")
+    if args.expect_max_turns is not None:
+        build["expect_max_turns"] = args.expect_max_turns
+        if build["max_turns"] != args.expect_max_turns:
+            raise SystemExit(f"refused to start: the CLI's turn limit is {build['max_turns']}, --expect-max-turns says {args.expect_max_turns}")
     config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs}
     digest = store.check_config(config)
-    store.update_run(["notes", "machine"], buildinfo.machine_notes())  # not in the hash: a reboot or an update changes them and the run is still the same run
+    store.update_run(["notes", "machine"], {**buildinfo.machine_notes(), **buildinfo.bench_git(), "node_path": portable(node, args.work, repo)})  # published with run.json: the home folder becomes ~  # not in the hash: a reboot or an update changes them and the run is still the same run
     store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
-    repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -179,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if embedding is not None and PRODUCT_ARM in arms:
             store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
                                                   "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
-        ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
+        ctx = Context(MarginCli(args.cli, procs, node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
         sampler, state = Sampler(store), RunState(dropped=gone)
         for window in args.window:
             log_dir = args.work / "logs" / run_id / f"servers-{window}"

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from . import evidence as evidencemod
 from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
 from .feedphase import FeedJob
 from .hybrid import Hybrid
-from .jsonx import get_int, get_str
+from .jsonx import ShapeError, get_int, get_str
 from .product import ARM as PRODUCT_ARM
 from .product import retrieval_record, search_env, store_extra, wait_indexed
 from .redact import portable_argv
@@ -52,7 +53,10 @@ def note_request_fields(ctx: Context, arm: str, dump: Path) -> None:
     first = buildinfo.first_request(dump)
     if token in _NOTED or first is None:
         return
-    ctx.store.update_run(["notes", "request_fields", arm], buildinfo.request_fields(first))
+    try:
+        ctx.store.update_run(["notes", "request_fields", arm], buildinfo.request_fields(first))
+    except ShapeError as error:  # a note must never cost a good answer
+        ctx.store.update_run(["notes", "request_fields_error", arm], str(error)[:300])
     _NOTED.add(token)
 
 
@@ -91,8 +95,9 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
                 hybrid.index_store()
                 ask_url = hybrid.url
             elif arm == PRODUCT_ARM and embedding is not None:  # no proxy: the store's own worker embeds the copy's queue; the first question waits for it
+                waited = time.monotonic()
                 final = wait_indexed(stack.url)
-                retrieval = retrieval_record(embedding, final)
+                retrieval = {**retrieval_record(embedding, final), "index_wait_seconds": round(time.monotonic() - waited, 1)}  # to check the 600 s limit against the real times over a long run
                 ctx.store.update_run(["hybrid_product", "final_status", job.ident], final.as_record())
             asked = cli.run("ask", ["--store", ask_url, "--model", servers.chat_url, "--conv", built.question_chat, "--question", question.text,
                                     "--date", question.date, "--window", str(window), "--threshold", str(THRESHOLD), "--no-cwd",

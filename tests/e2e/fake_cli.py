@@ -11,7 +11,7 @@ Switches for tests (environment): FAKE_CLI_FAIL_FILE = a path to a file holding 
 FAKE_CLI_ASKED = 1: `ask` appends an `ASKED:` line to its store (the isolation test); every `ask` is logged with the ASKED lines its store already held and the chat's cwd. `ask --dump-requests D` writes request-001.json (the chat's
 feed-time working directory note, as the real one does) and prints a `request` event with its sha256.
 FAKE_CLI_END_EARLY = turn_limit|loop|stalled: `ask` ends with that run_end exit and exit code 1 (like margin-cli after a stop the model caused); the answer event carries the last text with `final` false
-(FAKE_CLI_END_EARLY_NO_TEXT = 1: no answer event at all). Only questions holding `ENDEARLY` are affected.
+(FAKE_CLI_END_EARLY_NO_TEXT = 1: no answer event at all; FAKE_CLI_EARLIER_RUN_END = word: an extra run_end with that exit comes first). Only questions holding `ENDEARLY` are affected.
 FAKE_CLI_FAIL_INGEST = a path to a count file: while above 0 an `ingest` uses one up and exits 1.
 """
 
@@ -193,6 +193,8 @@ def ask(args: list[str]) -> int:
         return 1
     early = os.environ.get("FAKE_CLI_END_EARLY")
     if early and "ENDEARLY" in question:
+        if os.environ.get("FAKE_CLI_EARLIER_RUN_END"):  # an earlier run_end in the same ask (the CLI prints one per run): the result must use the LAST one
+            say({"event": "run_end", "exit": os.environ["FAKE_CLI_EARLIER_RUN_END"], "compactionFailed": 0})
         if os.environ.get("FAKE_CLI_END_EARLY_NO_TEXT") != "1":
             say({"event": "answer", "text": "I was still searching when I stopped", "promptN": 10, "predictedN": 2, "final": False})
         say({"event": "run_end", "exit": early, "compactionFailed": 0})

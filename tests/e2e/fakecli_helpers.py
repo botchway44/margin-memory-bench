@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 from margin_bench.e2e import run
 from margin_bench.e2e.results import Key, ResultStore
 from margin_bench.e2e.testing import write_script
@@ -52,3 +54,12 @@ def cli_log(tmp: Path) -> list[dict[str, object]]:
 
 def commands(tmp: Path, name: str) -> int:
     return sum(1 for entry in cli_log(tmp) if entry["command"] == name)
+
+
+def pretend_built_margin(monkeypatch: pytest.MonkeyPatch, tmp: Path) -> None:
+    """For the tests that start a REAL-servers run with a made-up `--cli`: a real run insists on the checkout layout and a readable turn limit, which these tests are not about."""
+    from margin_bench.e2e import buildinfo
+
+    monkeypatch.setattr(buildinfo, "check_layout", lambda _cli: tmp)
+    real = buildinfo.cli_build
+    monkeypatch.setattr(buildinfo, "cli_build", lambda cli, node="node", runner=buildinfo.run_text: {**real(cli, node, runner), "max_turns": 50})

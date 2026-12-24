@@ -103,7 +103,10 @@ class ResultStore:
         if path.is_file():
             saved = parse_object(path.read_text(encoding="utf-8"), str(path))
             if saved.get("config_hash") != digest:
-                raise ConfigMismatch(f"{path} was written under another configuration ({saved.get('config_hash')} != {digest}); use a new --work folder")
+                old = saved.get("config")
+                old = old if isinstance(old, dict) else {}
+                differing = sorted(k for k in set(old) | set(config) if old.get(k) != config.get(k))
+                raise ConfigMismatch(f"{path} was written under another configuration ({saved.get('config_hash')} != {digest}); differing settings: {', '.join(differing) or 'unknown'}; use a new --work folder")
         else:
             atomic_write(path, json.dumps({"config_hash": digest, "config": config}, indent=1, sort_keys=True))
         return digest

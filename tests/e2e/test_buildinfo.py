@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,12 +23,55 @@ def scripted(answers: dict[str, str]):
     return runner
 
 
-def test_bench_state_reports_the_commit_and_whether_the_tree_is_dirty() -> None:
-    clean = buildinfo.bench_state(Path("/x"), scripted({"rev-parse HEAD": "abc123", "status --porcelain": ""}))
-    dirty = buildinfo.bench_state(Path("/x"), scripted({"rev-parse HEAD": "abc123", "status --porcelain": " M src/a.py"}))
-    assert clean == {"bench_commit": "abc123", "bench_dirty": False}
-    assert dirty == {"bench_commit": "abc123", "bench_dirty": True}
-    assert buildinfo.bench_state(Path("/x"), scripted({})) == {"bench_commit": "unknown", "bench_dirty": None}
+def git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.org", *args], check=True, capture_output=True)
+
+
+def test_bench_git_against_a_real_repository_ignores_ignored_files_and_sees_untracked_and_edited_ones(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "one")
+    clean = buildinfo.bench_git(tmp_path)
+    assert clean["bench_dirty"] is False and len(str(clean["bench_commit"])) == 40
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "lib.py").write_text("ignored", encoding="utf-8")
+    assert buildinfo.bench_git(tmp_path)["bench_dirty"] is False
+    (tmp_path / "src" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    assert buildinfo.bench_git(tmp_path)["bench_dirty"] is True
+    (tmp_path / "src" / "x.py").unlink()
+    (tmp_path / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    assert buildinfo.bench_git(tmp_path)["bench_dirty"] is True
+    assert buildinfo.bench_git(tmp_path / "nowhere", scripted({})) == {"bench_commit": "unknown", "bench_dirty": None}
+
+
+def test_the_margin_checkout_dirty_flag(tmp_path: Path) -> None:
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "m.py").write_text("m = 1\n", encoding="utf-8")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "one")
+    assert buildinfo.margin_state(tmp_path) == {"margin_dirty": False}
+    (tmp_path / "store" / "m.py").write_text("m = 2\n", encoding="utf-8")
+    assert buildinfo.margin_state(tmp_path) == {"margin_dirty": True}
+    assert buildinfo.margin_state(None) == {"margin_dirty": None}
+
+
+def test_the_benchmark_source_hash_ignores_files_outside_src_and_dotfiles_but_not_code(tmp_path: Path) -> None:
+    src = tmp_path / "src" / "margin_bench"
+    src.mkdir(parents=True)
+    (src / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_text("lock", encoding="utf-8")
+    first = buildinfo.bench_source(tmp_path)
+    (tmp_path / "NOTES.md").write_text("a notes file", encoding="utf-8")
+    (src / ".DS_Store").write_text("noise", encoding="utf-8")
+    assert buildinfo.bench_source(tmp_path) == first
+    (src / "a.py").write_text("a = 2\n", encoding="utf-8")
+    assert buildinfo.bench_source(tmp_path)["bench_src_sha256"] != first["bench_src_sha256"]
+    (tmp_path / "uv.lock").write_text("other", encoding="utf-8")
+    assert buildinfo.bench_source(tmp_path)["uv_lock_sha256"] != first["uv_lock_sha256"]
 
 
 def make_build(root: Path, body: str = "console.log(1)") -> Path:
@@ -83,23 +127,80 @@ def test_run_json_config_carries_the_build_and_notes_carry_the_machine_and_reque
     assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
     document = json.loads((tmp_path / "work" / "run.json").read_text(encoding="utf-8"))
     config = document["config"]
-    for key in ("bench_commit", "bench_dirty", "cli_bin_sha256", "cli_dist_sha256", "agent_core_dist_sha256", "harness_dist_sha256", "node", "max_turns"):
+    for key in ("bench_src_sha256", "uv_lock_sha256", "margin_dirty", "cli_bin_sha256", "cli_dist_sha256", "agent_core_dist_sha256", "harness_dist_sha256", "node", "max_turns"):
         assert key in config, key
-    assert set(document["notes"]["machine"]) == {"macos", "iogpu_wired_limit_mb"}
+    assert {"macos", "iogpu_wired_limit_mb", "bench_commit", "bench_dirty", "node_path"} <= set(document["notes"]["machine"])
+    assert "bench_commit" not in config and "bench_dirty" not in config
     fields = document["notes"]["request_fields"]["margin"]
     assert isinstance(fields, dict) and "messages" not in fields and "tools" not in fields
 
 
-def test_resuming_after_the_benchmark_tree_changed_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resuming_after_the_benchmark_source_changed_is_refused_and_names_the_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     qs = write_questions(tmp_path, [question("qa")])
-    monkeypatch.setattr(buildinfo, "bench_state", lambda *_a, **_k: {"bench_commit": "aaa", "bench_dirty": False})
+    monkeypatch.setattr(buildinfo, "bench_source", lambda *_a, **_k: {"bench_src_sha256": "aaa", "uv_lock_sha256": "l"})
     assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
-    monkeypatch.setattr(buildinfo, "bench_state", lambda *_a, **_k: {"bench_commit": "bbb", "bench_dirty": False})
-    with pytest.raises(ConfigMismatch):
+    monkeypatch.setattr(buildinfo, "bench_source", lambda *_a, **_k: {"bench_src_sha256": "bbb", "uv_lock_sha256": "l"})
+    with pytest.raises(ConfigMismatch, match="differing settings: bench_src_sha256"):
         drive(tmp_path, qs, "--mode", "1", "--window", "4096")
-    monkeypatch.setattr(buildinfo, "bench_state", lambda *_a, **_k: {"bench_commit": "aaa", "bench_dirty": True})
-    with pytest.raises(ConfigMismatch):
+
+
+def test_a_new_commit_or_a_dirty_checkout_alone_does_not_block_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    monkeypatch.setattr(buildinfo, "bench_git", lambda *_a, **_k: {"bench_commit": "aaa", "bench_dirty": False})
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
+    monkeypatch.setattr(buildinfo, "bench_git", lambda *_a, **_k: {"bench_commit": "bbb", "bench_dirty": True})
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
+
+
+def test_a_dirty_margin_checkout_is_refused_on_resume_and_only_the_max_turns_changing_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    real = buildinfo.cli_build
+    monkeypatch.setattr(run.buildinfo, "cli_build", lambda cli, node="node", runner=buildinfo.run_text: {**real(cli, node, runner), "max_turns": 50})
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096") == 0
+    monkeypatch.setattr(run.buildinfo, "cli_build", lambda cli, node="node", runner=buildinfo.run_text: {**real(cli, node, runner), "max_turns": 200})
+    with pytest.raises(ConfigMismatch, match="differing settings: max_turns"):
         drive(tmp_path, qs, "--mode", "1", "--window", "4096")
+    monkeypatch.setattr(run.buildinfo, "cli_build", lambda cli, node="node", runner=buildinfo.run_text: {**real(cli, node, runner), "max_turns": 50})
+    monkeypatch.setattr(buildinfo, "margin_state", lambda *_a, **_k: {"margin_dirty": True})
+    with pytest.raises(ConfigMismatch, match="margin_dirty"):
+        drive(tmp_path, qs, "--mode", "1", "--window", "4096")
+
+
+def test_expect_max_turns_refuses_a_wrong_limit_and_is_recorded_when_right(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    real = buildinfo.cli_build
+    monkeypatch.setattr(run.buildinfo, "cli_build", lambda cli, node="node", runner=buildinfo.run_text: {**real(cli, node, runner), "max_turns": 50})
+    with pytest.raises(SystemExit, match="turn limit is 50"):
+        drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--expect-max-turns", "200")
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--expect-max-turns", "50") == 0
+    assert json.loads((tmp_path / "work" / "run.json").read_text(encoding="utf-8"))["config"]["expect_max_turns"] == 50
+
+
+def test_a_real_run_needs_the_checkout_layout_and_a_short_path_does_not_crash(tmp_path: Path) -> None:
+    with pytest.raises(buildinfo.BuildLayoutError):
+        buildinfo.check_layout(Path("bin.js"))
+    with pytest.raises(buildinfo.BuildLayoutError):
+        buildinfo.check_layout(make_build(tmp_path / "a").parent / "other.js")
+    assert buildinfo.check_layout(make_build(tmp_path / "ok")) == (tmp_path / "ok" / "ui").resolve()
+    assert buildinfo.cli_build(Path("bin.js"), "node", scripted({}))["cli_bin_sha256"] == "absent"  # a short path: no IndexError
+
+
+def test_the_embedding_sha_is_recorded_for_real_runs_and_absent_when_the_file_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    model = tmp_path / "bge.gguf"
+    model.write_bytes(b"model")
+
+    class Spec:
+        def __init__(self, path: Path) -> None:
+            self.file = path
+
+        def path(self) -> Path:
+            return self.file
+
+    monkeypatch.setattr(run, "MODELS", {run.HYBRID_MODEL: Spec(model)})
+    monkeypatch.setattr(run.serversmod, "default_hash_cache", lambda: tmp_path / "cache.json")
+    assert run.embedding_sha256() == hashlib.sha256(b"model").hexdigest()
+    monkeypatch.setattr(run, "MODELS", {run.HYBRID_MODEL: Spec(tmp_path / "missing.gguf")})
+    assert run.embedding_sha256() == "absent"
 
 
 def test_a_rebuilt_margin_dist_or_another_node_is_refused_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,5 +215,23 @@ def test_a_rebuilt_margin_dist_or_another_node_is_refused_on_resume(tmp_path: Pa
         drive(tmp_path, qs, "--mode", "1", "--window", "4096")
 
 
-def test_the_module_is_wired_into_run() -> None:
-    assert run.buildinfo is buildinfo
+def real_args(tmp_path: Path, qs: Path) -> list[str]:
+    chat, summary = tmp_path / "q.gguf", tmp_path / "s.gguf"
+    chat.write_bytes(b"x")
+    summary.write_bytes(b"x")
+    return ["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(qs), "--mode", "1", "--window", "4096", "--servers", "real", "--qwen", str(chat), "--summary-model", str(summary), "--allow-revealing-path"]
+
+
+def test_a_real_run_with_a_cli_outside_the_checkout_layout_is_refused_before_anything_starts(tmp_path: Path) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    with pytest.raises(SystemExit, match="refused to start: .* is not <margin checkout>"):
+        run.main(real_args(tmp_path, qs))
+    assert not (tmp_path / "w" / "run.json").exists()
+
+
+def test_a_real_run_that_cannot_read_the_turn_limit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    monkeypatch.setattr(buildinfo, "check_layout", lambda _cli: tmp_path)
+    with pytest.raises(SystemExit, match="DEFAULT_MAX_TURNS could not be read"):
+        run.main(real_args(tmp_path, qs))
+    assert not (tmp_path / "w" / "run.json").exists()

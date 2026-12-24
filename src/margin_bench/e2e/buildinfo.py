@@ -37,23 +37,56 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _counts(relative: Path) -> bool:
+    """A file belongs in a tree hash unless a part of its path is a dotfile or dot-folder (.DS_Store, .git), a bytecode cache or node_modules."""
+    return not any(part.startswith(".") or part in ("__pycache__", "node_modules") for part in relative.parts)
+
+
 def tree_sha256(folder: Path) -> str:
     """One hash for a folder: every file's relative path and content hash, in sorted order ('absent' when the folder does not exist)."""
     if not folder.is_dir():
         return "absent"
     digest = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts and "node_modules" not in p.parts):
+    for path in sorted(p for p in folder.rglob("*") if p.is_file() and _counts(p.relative_to(folder))):
         digest.update(f"{path.relative_to(folder).as_posix()}\0{file_sha256(path)}\n".encode())
     return digest.hexdigest()
 
 
-def bench_state(root: Path = PACKAGE_ROOT, runner: Runner = run_text) -> dict[str, object]:
-    """The benchmark checkout's commit and whether it has uncommitted changes (`git status --porcelain` not empty). 'unknown' and None outside a git checkout."""
+def bench_source(root: Path = PACKAGE_ROOT) -> dict[str, object]:
+    """What the benchmark code IS, for the config hash: the hash of its source tree and of uv.lock. A docs commit or a notes file elsewhere in the checkout does not change either,
+    so a multi-day run can resume after one; a change to the code that runs does."""
+    lock = root / "uv.lock"
+    return {"bench_src_sha256": tree_sha256(root / "src" / "margin_bench"), "uv_lock_sha256": file_sha256(lock) if lock.is_file() else "absent"}
+
+
+def bench_git(root: Path = PACKAGE_ROOT, runner: Runner = run_text) -> dict[str, object]:
+    """The benchmark checkout's commit and whether it has uncommitted changes (`git status --porcelain` not empty): a NOTE in run.json, not part of the hash. 'unknown' and None outside git."""
     commit = runner(["git", "-C", str(root), "rev-parse", "HEAD"])
     if not commit:
         return {"bench_commit": "unknown", "bench_dirty": None}
     porcelain = runner(["git", "-C", str(root), "status", "--porcelain"])
     return {"bench_commit": commit, "bench_dirty": bool(porcelain)}
+
+
+def margin_state(checkout: Path | None, runner: Runner = run_text) -> dict[str, object]:
+    """Whether the Margin checkout has uncommitted changes. `margin-cli stack` runs the Python store (the retrieval system under test) from source in `<checkout>/store`, so a dirty
+    checkout is not the commit the run records. None when there is no checkout or it is not a git checkout."""
+    if checkout is None or not runner(["git", "-C", str(checkout), "rev-parse", "HEAD"]):
+        return {"margin_dirty": None}
+    return {"margin_dirty": bool(runner(["git", "-C", str(checkout), "status", "--porcelain"]))}
+
+
+class BuildLayoutError(RuntimeError):
+    """The CLI is not at `<checkout>/ui/apps/margin-cli/dist/bin.js` with the agent-core and harness libraries next to it: the dist hashes would silently say 'absent'."""
+
+
+def check_layout(cli: Path) -> Path:
+    """For a real run: the `ui/` folder above the CLI, or BuildLayoutError."""
+    parents = cli.resolve().parents
+    ui = parents[3] if len(parents) > 3 else None
+    if ui is None or cli.name != "bin.js" or ui.name != "ui" or not (ui / "lib" / "agent-core" / "dist").is_dir() or not (ui / "lib" / "harness" / "dist").is_dir():
+        raise BuildLayoutError(f"{cli} is not <margin checkout>/ui/apps/margin-cli/dist/bin.js with built ui/lib/agent-core and ui/lib/harness: build Margin first (npm run build:all in the three folders)")
+    return ui
 
 
 def max_turns(cli: Path) -> int | None:
@@ -67,7 +100,8 @@ def max_turns(cli: Path) -> int | None:
 
 def cli_build(cli: Path, node: str = "node", runner: Runner = run_text) -> dict[str, object]:
     """sha256 of `dist/bin.js` and of the dist trees (margin-cli, agent-core, harness), the Node version and the default max turns."""
-    ui = cli.resolve().parents[3]  # <checkout>/ui/apps/margin-cli/dist/bin.js
+    parents = cli.resolve().parents
+    ui = parents[3] if len(parents) > 3 else cli.resolve().parent  # <checkout>/ui/apps/margin-cli/dist/bin.js; a real run has been through check_layout
     return {
         "cli_bin_sha256": file_sha256(cli) if cli.is_file() else "absent",
         "cli_dist_sha256": tree_sha256(cli.parent),
