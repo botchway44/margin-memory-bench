@@ -2,17 +2,23 @@
 
 Source: the NoLiMa needle sets and shuffled books (Modarressi et al. 2025, Adobe Research Licence, noncommercial research use).
 
-    uv run python -m margin_bench.longctx.convert_nolima --data <nolima folder> --out <folder outside git> [--bundles 2] [--tokens 14000] [--seed 7]
+    uv run python -m margin_bench.longctx.convert_nolima --data <nolima folder> --conflicts <conflicts.json> --out <folder outside git> [--bundles 2] [--tokens 14000] [--seed 7]
 
 What it writes (all outside git):
     questions.json   LongMemEval-shaped; the questions of a bundle share one `feed_id` (one fed history, each asked on its own copy of the store)
-    side.json        per question: the character (= the right answer), the character set, the needle template, hop, depth slot and position; and the run settings. Never fed, never shown to the model.
+    side.json        per question: the character (= the right answer), the character set, the needle template, hop, the asked entity, depth and position; and the run settings. Never fed, never shown to the model.
 
-Bundle: the first `--tokens` x 3.5 characters of one book, cut at spaces into chunks of 900 characters, one chunk per user turn, the assistant says `Noted.`, 10 chunks per session, synthetic dates. Five needles are
-planted, each into the chunk that covers its depth: 5 needle templates (distinct template family and test, so no two needles ask about the same thing), each with a character of the template's set that does not occur in the
-book text of the bundle. A Latin square over the 5 depth slots (fifths of the text) puts needle i of bundle b into slot (i + b) mod 5. Each needle gives two questions, the one-hop and the two-hop question (a third
-`twohop2` question of one template is not used). A needle whose question entities occur in the book text, or whose entity is shared with another needle of the bundle, is skipped and counted.
-Nothing in the fed bytes names the benchmark, an id, a depth or the answer's role: only the book text with the planted sentences; `has_answer` (which the feed never writes) marks the needle's chunk.
+Bundle: the first `--tokens` x 3.5 characters of one book. Five needles are planted into the text, each at the end of a sentence inside its depth slot (a fifth of the text), and the planted text is then cut at spaces
+into chunks of at most 900 characters (a needle is never split), one chunk per user turn, the assistant says `Noted.`, 10 chunks per session, synthetic dates. The depth slot of needle i of bundle b is (i + b) mod 5: every
+bundle covers all 5 slots; which template sits in which slot is a seeded draw, not balanced. Each needle gives two questions, the one-hop and the two-hop question (a third `twohop2` question of one template is not used).
+
+One fact per bundle, so that no question has a second correct answer. A needle is skipped, and counted, when (a) its (template family, test) is already in the bundle (a family and its inverted-order twin are one fact),
+(b) the `--conflicts` file puts it in a group with a needle already there (templates or tests that imply each other, e.g. nested places), (c) one needle's arguments occur in another's arguments or needle sentence,
+(d) a question entity or an argument of the needle occurs in the book text, or (e) no character of the set is absent from the book text. When a bundle is built, `second_answers` counts for every question the needles of the
+bundle whose fact also answers it; the converter refuses to write unless every count is 1.
+
+`--conflicts` is a JSON file kept beside the data: {"families": [[family, family, ...]], "tests": [[[family, test], [family, test], ...]]}; at most one needle per group per bundle. It is needed because whether one place
+contains another cannot be read from the strings.
 """
 
 from __future__ import annotations
@@ -37,8 +43,11 @@ DEFAULT_TOKENS = 14000  # about 14K tokens per bundle: a 16K window compacts a l
 FIRST_DAY = datetime(2024, 3, 1, 9, 0, tzinfo=UTC)
 NEEDLE_FILE = "needlesets/needle_set.json"
 BOOK_FOLDER = "haystack/rand_shuffle"
-BOOKS = 5
+ATTEMPTS = 60  # placements tried per bundle before giving up
+ATOM = "\x00"  # stands for a space inside a needle while the text is cut, so a needle is never split
 _SLOT = re.compile(r"\{(CHAR|\d+)\}")
+_SENTENCE_END = re.compile(r"[.!?][\"'”’)]*(?=\s)")
+_LEADING = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
 
 
 class ConvertError(ValueError):
@@ -47,15 +56,50 @@ class ConvertError(ValueError):
 
 @dataclass(frozen=True)
 class Case:
-    """One needle template with one test: the needle sentence with its entity filled in, the two questions, the character slot still open."""
+    """One needle template with one test: the needle sentence with its arguments filled in, the two questions, the character slot still open."""
 
     template: str  # template id, e.g. the family plus an optional inverted-order variant
     family: str  # the id without the inverted-order suffix
     test: str
     needle: str  # contains {CHAR}
     questions: dict[str, str]  # hop -> question text
-    entities: tuple[str, ...]  # what the questions ask about (never the answer)
+    asked: dict[str, str]  # hop -> the entity its question asks about (never the answer)
+    args: tuple[str, ...]  # every argument of the test
     characters: tuple[str, ...]
+
+    @property
+    def entities(self) -> tuple[str, ...]:
+        return tuple(self.asked.values())
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.family, self.test)
+
+
+@dataclass(frozen=True)
+class Conflicts:
+    """Groups of needles of which a bundle may hold at most one."""
+
+    families: tuple[frozenset[str], ...] = ()
+    tests: tuple[frozenset[tuple[str, str]], ...] = ()
+
+    def clash(self, a: tuple[str, str], b: tuple[str, str]) -> bool:
+        return any(a[0] in g and b[0] in g for g in self.families) or any(a in g and b in g for g in self.tests)
+
+
+def load_conflicts(path: Path, tests: Sequence[Case]) -> Conflicts:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    families = {t.family for t in tests}
+    keys = {t.key for t in tests}
+    out_families = tuple(frozenset(str(f) for f in group) for group in data.get("families", []))
+    out_tests = tuple(frozenset((str(k[0]), str(k[1])) for k in group) for group in data.get("tests", []))
+    for group in out_families:
+        if not group <= families:
+            raise ConvertError(f"{path.name}: {len(group - families)} family id(s) not in the needle set")
+    for test_group in out_tests:
+        if not test_group <= keys:
+            raise ConvertError(f"{path.name}: {len(test_group - keys)} test(s) not in the needle set")
+    return Conflicts(out_families, out_tests)
 
 
 def fill(text: str, args: Sequence[str], char: str | None = None) -> str:
@@ -88,30 +132,31 @@ def load_set(path: Path) -> tuple[list[Case], str]:
             continue
         characters = tuple(str(c) for c in entry["character_set"])
         for name, body in entry["tests"].items():
-            args = [str(a) for a in body["input_args"]]
-            asked = [fill(questions[h], args) for h in HOPS]
-            entities = tuple(dict.fromkeys(fill(f"{{{i}}}", args) for i in _question_slots(questions)))
+            args = tuple(str(a) for a in body["input_args"])
             tid = str(entry["id"])
-            tests.append(Case(tid, tid.removesuffix("Inv"), str(name), fill(str(entry["needle"]), args), dict(zip(HOPS, asked, strict=True)), entities, characters))
+            asked = {h: fill(_entity_slot(questions[h]), args) for h in HOPS}
+            tests.append(Case(tid, tid.removesuffix("Inv"), str(name), fill(str(entry["needle"]), args), {h: fill(questions[h], args) for h in HOPS}, asked, args, characters))
     if len(suffixes) != 1 or not next(iter(suffixes)):
         raise ConvertError(f"{path.name}: the task templates do not share one answer-format suffix")
     return tests, next(iter(suffixes))
 
 
-def _question_slots(questions: dict[str, str]) -> list[int]:
-    return sorted({int(m.group(1)) for h in HOPS for m in _SLOT.finditer(questions[h]) if m.group(1) != "CHAR"})
+def _entity_slot(question: str) -> str:
+    slots = [m.group(0) for m in _SLOT.finditer(question) if m.group(1) != "CHAR"]
+    if len(slots) != 1:
+        raise ConvertError("a question must ask about exactly one argument")
+    return slots[0]
 
 
-def words(text: str) -> set[str]:
-    return {w.casefold() for w in re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", text)}
+def core(entity: str) -> str:
+    """The entity without a leading article and without surrounding quotes, for matching in text."""
+    return _LEADING.sub("", entity.strip().strip("'\"‘’“”").strip())
 
 
 def occurs(needle: str, text: str) -> bool:
-    return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", text, re.IGNORECASE) is not None
-
-
-def clean(text: str) -> str:
-    return " ".join(text.split())
+    """The phrase as whole words, any case: `Alma` is found in `Alma's`, not in `Almanac`; leading articles and quotes of the phrase are ignored."""
+    phrase = core(needle)
+    return bool(phrase) and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text, re.IGNORECASE) is not None
 
 
 def cut(text: str, chunk_chars: int) -> list[str]:
@@ -138,24 +183,36 @@ def prefix(book: str, tokens: int) -> str:
 
 
 def slot_order(bundle: int) -> list[int]:
-    """Latin square: bundle b puts its needle number i at depth slot (i + b) mod 5, so every bundle covers all 5 slots and, across 5 bundles, every needle number visits every slot."""
+    """Bundle b puts its needle number i at depth slot (i + b) mod 5: every bundle covers all 5 slots, and across 5 bundles every needle number visits every slot (the templates are a seeded draw, not balanced)."""
     return [(i + bundle) % NEEDLES for i in range(NEEDLES)]
 
 
-def plant(pieces: list[str], needle: str, target: int) -> tuple[list[str], int]:
-    """The chunk list with the needle inserted, at a word boundary, in the chunk that covers character offset `target` of the original text, and that chunk's index."""
-    start = 0
-    for i, piece in enumerate(pieces):
-        end = start + len(piece) + 1
-        if target < end or i == len(pieces) - 1:
-            at = max(target - start, 0)
-            space = piece.find(" ", at)
-            split = len(piece) if space == -1 else space
-            tail = piece[split:].strip()
-            planted = f"{piece[:split]} {needle}" + (f" {tail}" if tail else "")
-            return [*pieces[:i], planted.strip(), *pieces[i + 1 :]], i
-        start = end
-    raise ConvertError("empty text")
+def sentence_end(text: str, low: int, high: int, target: int) -> int | None:
+    """The index just after the sentence end nearest to `target` inside text[low:high], looking forward first, then back; None when the slot holds no sentence end."""
+    ends = [low + m.end() for m in _SENTENCE_END.finditer(text[low:high])]
+    after = [e for e in ends if e >= target]
+    before = [e for e in ends if e < target]
+    return after[0] if after else before[-1] if before else None
+
+
+def plant_all(text: str, needles: Sequence[str], slots: Sequence[int], rng: random.Random) -> tuple[list[str], list[int], list[int]]:
+    """Plant every needle at the end of a sentence in its slot, then cut. Returns the chunks, each needle's chunk index, and each needle's DRAWN character offset. Redraws when two needles
+    land in one chunk or a slot has no sentence end; raises ConvertError after ATTEMPTS draws."""
+    total = len(text)
+    for _ in range(ATTEMPTS):
+        drawn = [rng.randint(s * total // NEEDLES, (s + 1) * total // NEEDLES - 1) for s in slots]
+        spots = [sentence_end(text, s * total // NEEDLES, (s + 1) * total // NEEDLES, d) for s, d in zip(slots, drawn, strict=True)]
+        if any(x is None for x in spots):
+            continue
+        planted = text
+        for i in sorted(range(len(needles)), key=lambda k: -(spots[k] or 0)):  # from the back, so earlier positions stay valid
+            at = spots[i] or 0
+            planted = planted[:at] + " " + needles[i].replace(" ", ATOM) + planted[at:]
+        chunks = cut(planted, CHUNK_CHARS)
+        where = [[k for k, c in enumerate(chunks) if n.replace(" ", ATOM) in c] for n in needles]
+        if all(len(w) == 1 for w in where) and len({w[0] for w in where}) == len(needles):
+            return [c.replace(ATOM, " ") for c in chunks], [w[0] for w in where], drawn
+    raise ConvertError("no placement of the needles puts each into its own chunk at a sentence end")
 
 
 @dataclass
@@ -172,36 +229,63 @@ class Choice:
     character: str
 
 
-def choose(tests: list[Case], text: str, bundle: int, seed: int, skips: Skips) -> list[Choice]:
-    """Five needles for one bundle: distinct (family, test), entities that occur neither in the book text nor in another needle's questions, a character that does not occur in the book text."""
+def related(a: Case, b: Case) -> bool:
+    """Is an argument of one needle named in the other's arguments or sentence?"""
+    return any(occurs(x, b.needle) or occurs(x, " ".join(b.args)) for x in a.args) or any(occurs(x, a.needle) or occurs(x, " ".join(a.args)) for x in b.args)
+
+
+def choose(tests: list[Case], text: str, bundle: int, seed: int, skips: Skips, conflicts: Conflicts | None = None) -> list[Choice]:
+    """Five needles for one bundle that cannot answer each other's questions, with arguments and characters that do not occur in the book text."""
+    conflicts = conflicts or Conflicts()
     rng = random.Random(f"{seed}:choose:{bundle}")
     order = list(tests)
     rng.shuffle(order)
     taken: list[Case] = []
     chosen: list[Choice] = []
-    used_chars: set[str] = set()
     for t in order:
         if len(chosen) == NEEDLES:
             break
-        if any((o.family, o.test) == (t.family, t.test) for o in taken):
+        if any(o.key == t.key for o in taken):
+            skips.note("the same fact (template family and test) is already in the bundle")
             continue
-        if any(occurs(e, text) for e in t.entities):
-            skips.note("a question entity occurs in the book text")
+        if any(conflicts.clash(o.key, t.key) for o in taken):
+            skips.note("the conflicts file puts it in a group with a needle of the bundle")
             continue
-        if any(set(map(str.casefold, t.entities)) & set(map(str.casefold, o.entities)) for o in taken):
-            skips.note("a question entity is shared with another needle of the bundle")
+        if any(related(o, t) for o in taken):
+            skips.note("an argument is shared with another needle of the bundle")
             continue
-        free = [c for c in t.characters if c not in used_chars and c.casefold() not in words(text)]
+        if any(occurs(x, text) for x in t.args):
+            skips.note("a question entity or an argument occurs in the book text")
+            continue
+        free = [c for c in t.characters if c not in {x.character for x in chosen} and not occurs(c, text)]
         if not free:
             skips.note("no character of the set is absent from the book text")
             continue
-        char = rng.choice(free)
-        used_chars.add(char)
         taken.append(t)
-        chosen.append(Choice(t, char))
+        chosen.append(Choice(t, rng.choice(free)))
     if len(chosen) < NEEDLES:
         raise ConvertError(f"bundle {bundle + 1}: only {len(chosen)} usable needles")
     return chosen
+
+
+def answers(needle: dict[str, object], question: dict[str, object], conflicts: Conflicts) -> bool:
+    """Does the needle of side row `needle` also answer the question of side row `question`? Its own needle does; so does a needle that names the asked entity, or that the conflicts file groups with it."""
+    mine = (str(question["family"]), str(question["test"]))
+    theirs = (str(needle["family"]), str(needle["test"]))
+    if mine == theirs or conflicts.clash(mine, theirs):
+        return True
+    asked = str(question["asked"])
+    raw_args = needle["args"]
+    return occurs(asked, str(needle["needle"])) or any(occurs(asked, str(a)) for a in (raw_args if isinstance(raw_args, list) else []))
+
+
+def second_answers(side: Sequence[dict[str, object]], conflicts: Conflicts) -> dict[str, int]:
+    """question id -> how many needles of its bundle answer it. Must be 1 for every question."""
+    out: dict[str, int] = {}
+    for row in side:
+        needles = {(r["family"], r["test"]): r for r in side if r["bundle"] == row["bundle"]}.values()
+        out[str(row["question_id"])] = sum(1 for other in needles if answers(other, row, conflicts))
+    return out
 
 
 def day_name(moment: datetime) -> str:
@@ -216,20 +300,17 @@ def est_tokens(chars: int) -> int:
     return -(-chars * 2 // 7)  # ceil(chars / 3.5)
 
 
-def build_bundle(number: int, book: str, tests: list[Case], suffix: str, tokens: int, seed: int, skips: Skips) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, object]]:
+def turns_of(piece: str, flag: bool) -> list[dict[str, object]]:
+    return [{"role": "user", "content": piece, "has_answer": flag}, {"role": "assistant", "content": "Noted.", "has_answer": False}]
+
+
+def build_bundle(
+    number: int, book: str, book_number: int, tests: list[Case], suffix: str, tokens: int, seed: int, skips: Skips, conflicts: Conflicts
+) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, object]]:
     text = prefix(book, tokens)
-    choices = choose(tests, text, number, seed, skips)
-    rng = random.Random(f"{seed}:place:{number}")
-    base = cut(text, CHUNK_CHARS)
+    choices = choose(tests, text, number, seed, skips, conflicts)
     slots = slot_order(number)
-    offsets = [rng.randint(s * len(text) // NEEDLES, (s + 1) * len(text) // NEEDLES - 1) for s in slots]
-    # plant from the back so the chunks before each insertion keep their index; every needle sits in its own fifth, hence its own chunk
-    pieces = list(base)
-    at_of: dict[int, int] = {}
-    for i in sorted(range(NEEDLES), key=lambda k: -offsets[k]):
-        pieces, at_of[i] = plant(pieces, fill(choices[i].test.needle, (), choices[i].character), offsets[i])
-    if len(set(at_of.values())) != NEEDLES:
-        raise ConvertError(f"bundle {number + 1}: two needles landed in one chunk")
+    pieces, at_of, drawn = plant_all(text, [fill(c.test.needle, (), c.character) for c in choices], slots, random.Random(f"{seed}:place:{number}"))
     sessions = [pieces[i : i + SESSION_TURNS] for i in range(0, len(pieces), SESSION_TURNS)]
     ids = [f"s{n + 1:03d}" for n in range(len(sessions))]
     dates = [stamp(FIRST_DAY + timedelta(days=n)) for n in range(len(sessions))]
@@ -242,17 +323,51 @@ def build_bundle(number: int, book: str, tests: list[Case], suffix: str, tokens:
         for hop in HOPS:
             qid = f"{feed_id}-n{i + 1}-{'1' if hop == 'onehop' else '2'}"
             chats = [[t for k, piece in enumerate(chunk) for t in turns_of(piece, n * SESSION_TURNS + k == at)] for n, chunk in enumerate(sessions)]
-            questions.append({"question_id": qid, "feed_id": feed_id, "question_type": f"nolima-{hop}", "question": f"{c.test.questions[hop]} {suffix}", "question_date": question_date, "answer": c.character,
-                              "haystack_session_ids": ids, "haystack_dates": dates, "haystack_sessions": chats, "answer_session_ids": [ids[at // SESSION_TURNS]]})
-            side.append({"question_id": qid, "bundle": feed_id, "template": c.test.template, "test": c.test.test, "hop": hop, "character": c.character, "character_set": list(c.test.characters),
-                         "depth_slot": slots[i], "needle_chunk": at, "chunks_in_bundle": len(pieces), "depth": round(at / max(len(pieces) - 1, 1), 3), "book": number % BOOKS + 1})
-    chars = sum(len(p) for p in pieces)
-    info: dict[str, object] = {"bundle": feed_id, "chunks": len(pieces), "sessions": len(sessions), "tokens_estimate": est_tokens(chars), "needles": NEEDLES, "questions": len(questions)}
+            questions.append(
+                {
+                    "question_id": qid,
+                    "feed_id": feed_id,
+                    "question_type": f"nolima-{hop}",
+                    "question": f"{c.test.questions[hop]} {suffix}",
+                    "question_date": question_date,
+                    "answer": c.character,
+                    "haystack_session_ids": ids,
+                    "haystack_dates": dates,
+                    "haystack_sessions": chats,
+                    "answer_session_ids": [ids[at // SESSION_TURNS]],
+                }
+            )
+            side.append(
+                {
+                    "question_id": qid,
+                    "bundle": feed_id,
+                    "template": c.test.template,
+                    "family": c.test.family,
+                    "test": c.test.test,
+                    "hop": hop,
+                    "asked": c.test.asked[hop],
+                    "args": list(c.test.args),
+                    "needle": fill(c.test.needle, (), c.character),
+                    "character": c.character,
+                    "character_set": list(c.test.characters),
+                    "depth_slot": slots[i],
+                    "needle_chunk": at,
+                    "chunks_in_bundle": len(pieces),
+                    "depth": round(drawn[i] / len(text), 3),  # the drawn character offset over the text length (the needle then moves to a sentence end)
+                    "depth_chunk": round(at / max(len(pieces) - 1, 1), 3),
+                    "book": book_number,
+                }
+            )
+    info: dict[str, object] = {
+        "bundle": feed_id,
+        "chunks": len(pieces),
+        "sessions": len(sessions),
+        "tokens_estimate": est_tokens(sum(len(p) for p in pieces)),
+        "needles": NEEDLES,
+        "questions": len(questions),
+        "chunks_over_limit": sum(1 for p in pieces if len(p) > CHUNK_CHARS),
+    }
     return questions, side, info
-
-
-def turns_of(piece: str, flag: bool) -> list[dict[str, object]]:
-    return [{"role": "user", "content": piece, "has_answer": flag}, {"role": "assistant", "content": "Noted.", "has_answer": False}]
 
 
 def inside_git(path: Path) -> bool:
@@ -272,18 +387,22 @@ class Converted:
         return {"selected": len(self.questions), "skipped_total": sum(self.skipped.values()), "skipped": self.skipped, "bundles": self.bundles}
 
 
-def convert(books: list[str], tests: list[Case], suffix: str, bundles: int, tokens: int, seed: int) -> Converted:
+def convert(books: list[str], tests: list[Case], suffix: str, bundles: int, tokens: int, seed: int, conflicts: Conflicts | None = None) -> Converted:
     if not books:
         raise ConvertError("no books")
+    conflicts = conflicts or Conflicts()
     skips = Skips(Counter())
     questions: list[dict[str, object]] = []
     side: list[dict[str, object]] = []
     infos: list[dict[str, object]] = []
     for number in range(bundles):
-        q, s, info = build_bundle(number, books[number % len(books)], tests, suffix, tokens, seed, skips)
+        q, s, info = build_bundle(number, books[number % len(books)], number % len(books) + 1, tests, suffix, tokens, seed, skips, conflicts)
         questions += q
         side += s
         infos.append(info)
+    bad = {qid: n for qid, n in second_answers(side, conflicts).items() if n != 1}
+    if bad:
+        raise ConvertError(f"{len(bad)} question(s) have a second correct answer in their bundle")
     return Converted(questions, side, infos, dict(skips.counts), suffix)
 
 
@@ -297,6 +416,7 @@ def read_books(folder: Path) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="margin_bench.longctx.convert_nolima", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", type=Path, required=True, help="the NoLiMa data folder (needlesets/, haystack/), kept outside git")
+    p.add_argument("--conflicts", type=Path, required=True, help="JSON file of needle groups that imply each other (see the module help); kept outside git")
     p.add_argument("--out", type=Path, required=True, help="output folder; refused inside a git checkout")
     p.add_argument("--bundles", type=int, default=2, help="bundles of 5 needles x 2 questions (default 2 = 20 questions)")
     p.add_argument("--tokens", type=int, default=DEFAULT_TOKENS, help="approximate tokens per bundle (characters / 3.5)")
@@ -304,17 +424,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = p.parse_args(argv)
     if inside_git(args.out):
         raise SystemExit(f"--out {args.out} is inside a git checkout: the converted data stays outside the repo")
+    if inside_git(args.conflicts):
+        raise SystemExit(f"--conflicts {args.conflicts} is inside a git checkout: keep it beside the data")
     tests, suffix = load_set(args.data / NEEDLE_FILE)
-    done = convert(read_books(args.data / BOOK_FOLDER), tests, suffix, args.bundles, args.tokens, args.seed)
+    conflicts = load_conflicts(args.conflicts, tests)
+    done = convert(read_books(args.data / BOOK_FOLDER), tests, suffix, args.bundles, args.tokens, args.seed, conflicts)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "questions.json").write_text(json.dumps(done.questions, ensure_ascii=False), encoding="utf-8")
-    settings = {"seed": args.seed, "bundles": args.bundles, "tokens": args.tokens, "answer_suffix": suffix, "chunk_chars": CHUNK_CHARS, "session_turns": SESSION_TURNS, "variant": "nolima", "hops": list(HOPS)}
+    settings = {
+        "seed": args.seed,
+        "bundles": args.bundles,
+        "tokens": args.tokens,
+        "answer_suffix": suffix,
+        "chunk_chars": CHUNK_CHARS,
+        "session_turns": SESSION_TURNS,
+        "variant": "nolima",
+        "hops": list(HOPS),
+    }
     (args.out / "side.json").write_text(json.dumps({"settings": settings, "report": done.report(), "questions": done.side}, ensure_ascii=False, indent=1), encoding="utf-8")
+    counts = second_answers(done.side, conflicts)
     print(f"bundles: {args.bundles}, questions: {len(done.questions)}, skipped: {sum(done.skipped.values())}")
     for why, count in sorted(done.skipped.items()):
         print(f"  skipped {count}: {why}")
     for info in done.bundles:
         print(f"  {info}")
+    print(f"  answering needles per question: min {min(counts.values())}, max {max(counts.values())}")
     return 0
 
 
