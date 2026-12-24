@@ -26,7 +26,7 @@ from .hybrid import Hybrid
 from .jsonx import ShapeError, get_int, get_str
 from .product import ARM as PRODUCT_ARM
 from .product import retrieval_record, search_env, store_extra, wait_indexed
-from .redact import portable_argv
+from .redact import portable, portable_argv
 from .results import SCHEMA, Key, Result
 from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
 from .servers import Servers
@@ -56,7 +56,7 @@ def note_request_fields(ctx: Context, arm: str, dump: Path) -> None:
     try:
         ctx.store.update_run(["notes", "request_fields", arm], buildinfo.request_fields(first))
     except ShapeError as error:  # a note must never cost a good answer
-        ctx.store.update_run(["notes", "request_fields_error", arm], str(error)[:300])
+        ctx.store.update_run(["notes", "request_fields_error", arm], portable(str(error)[:300], ctx.work, ctx.repo))
     _NOTED.add(token)
 
 

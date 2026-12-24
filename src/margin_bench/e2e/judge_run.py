@@ -69,7 +69,7 @@ def clear_errors(work: Path) -> int:
 
 
 def judged_text(result: dict[str, object]) -> str:
-    """The response the judge sees. A run that ended early (turn_limit, loop, stalled) without a real final answer has no answer: the judge gets an EMPTY response (the precheck then says no)
+    """The response the judge sees. A run that ended early (turn_limit, loop, stalled) without a real final answer has no answer: the judge gets an EMPTY response (the precheck then says no; the label still comes from the judge model, which almost always says wrong for an empty answer: a yes is flagged for hand review)
     and the printed text stays in the result file. Without this a preamble such as "I don't have information yet, let me search" scored as a correct abstention. Older result files have
     neither field, so their grades do not change."""
     if result.get("ended_early") is True and result.get("answer_final") is not True:
