@@ -70,26 +70,26 @@ def job_of(question: Question, mode: int, window: int, arm: str) -> FeedJob | No
 
 def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item], state: RunState, mem: MemorySettings, log_dir: Path) -> None:
     """Feed every store the window's unfinished runs need and that is not fed yet; a feed that fails twice drops its question from every arm."""
-    jobs: dict[str, tuple[FeedJob, list[str]]] = {}
+    jobs: dict[str, tuple[FeedJob, list[tuple[Question, str]]]] = {}  # feed ident -> (the job, every (question, arm) that needs it): questions with one feed_id share one job
     for question, mode, w, arm in todo:
         job = job_of(question, mode, w, arm)
         if w == window and job is not None and (question.id, mode, w) not in state.dropped and read_fed(ctx.work, job) is None:
-            jobs.setdefault(job.ident, (job, []))[1].append(arm)
+            jobs.setdefault(job.ident, (job, []))[1].append((question, arm))
     if not jobs:
         return
     check_memory(spec, "feed", mem, window, ctx.work)
     summary = serversmod.start_summary_server(ctx.procs, spec, spec.summary_ngl, log_dir)
     try:
-        for job, arms in jobs.values():
-            if (job.question.id, job.mode, window) in state.dropped:
+        for job, users in jobs.values():
+            if all((q.id, job.mode, window) in state.dropped for q, _ in users):
                 continue
             fed, why = feed_job(ctx, job, summary.url)
             print(f"{job.question.id} mode {job.mode} window {window} feed {job.group}: {'fed' if fed else 'FAILED'}", flush=True)
             if not fed:
-                state.dropped.add((job.question.id, job.mode, window))
-                for arm in arms:
-                    ctx.store.write_failed(Key(job.question.id, job.mode, window, arm, ctx.background_jobs),
-                                           {"qid": job.question.id, "mode": job.mode, "window": window, "arm": arm, "stage": "feed", "run_id": ctx.run_id, "cli_exit_code": -1,
+                for q, arm in users:  # a failed shared feed drops EVERY question that was to be asked on it
+                    state.dropped.add((q.id, job.mode, window))
+                    ctx.store.write_failed(Key(q.id, job.mode, window, arm, ctx.background_jobs),
+                                           {"qid": q.id, "mode": job.mode, "window": window, "arm": arm, "stage": "feed", "run_id": ctx.run_id, "cli_exit_code": -1,
                                             "stderr_tail": "", "timestamp": _now(), "attempts": why.split("; ")})
     finally:
         ctx.procs.stop(summary.managed)

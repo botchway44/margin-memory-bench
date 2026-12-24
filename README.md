@@ -60,6 +60,22 @@ python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder outside 
 
 followed by `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses a `--work` folder inside a git checkout or whose path hints at the benchmark (the model reads that path), so use something like `~/w/a`. Plan: [`docs/plans/longmemeval-adapter.md`](docs/plans/longmemeval-adapter.md).
 
+## Lost in the Middle on Margin: counterfactual variant
+
+What it measures: whether Margin's memory (summaries, notebook, search) lets the model find ONE passage among about 200 (26-35K tokens of passages fed as a chat history), compared with the floor (what fits in the window) and the oracle. It is end to end: the same runner, the same feed, the same ask as the LongMemEval path, but scored without a judge.
+
+Data: the 20-document NaturalQuestions files of [Lost in the Middle](https://github.com/nelson-liu/lost-in-the-middle) (Liu et al. 2023, code MIT, data CC BY-SA 4.0 derived from NaturalQuestions, Kwiatkowski et al. 2019, CC BY-SA 3.0). Keep the data OUTSIDE git. This repo holds the converter and the scorer only; the converted passages are a derivative under the same CC BY-SA licence and are not committed.
+
+Counterfactual: in each question's gold passage the gold answer is replaced, everywhere it occurs, by a different value of the same kind taken from other questions' gold answers (seeded). The right answer is what the passage now says, so the model cannot know it from training, and no screening of known questions is needed. Questions whose answer is not verbatim in the gold passage are skipped and counted. A bundle is the gold passages of 10 questions at 10 different depths plus their 19 hard negatives each, one passage per user turn; the 10 questions share one fed history and each is asked on its own copy.
+
+```
+python -m margin_bench.longctx.convert_litm --data <lost-in-the-middle folder> --out <folder outside git> --bundles 4 --seed 7
+python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 65536 --arm margin --arm floor
+python -m margin_bench.e2e.score --work <neutral folder> --questions <out>/questions.json
+```
+
+`score` is the paper's `best_subspan_em` (the normalised right answer occurs in the normalised response, `<think>` blocks cut out first); answers over 40 words and refusals are flagged for a hand check. `side.json` (original answer, replacement, depth of every question) stays with the converted data and is never shown to the model.
+
 ## Layout
 
 | Path | What |

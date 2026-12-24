@@ -86,7 +86,7 @@ def _jsonl(rows: list[dict[str, object]]) -> str:
 
 
 def floor_feed(question: Question, window: int, overhead: int = FLOOR_OVERHEAD_TOKENS) -> Feed:
-    chat = feedmod.neutral_tag(question.id, "floor")
+    chat = feedmod.neutral_tag(question.feed_key, "floor")
     kept = floor_pairs(question, window, overhead)
     padded = tuple(feedmod.mode1_lines(question)[1])
     if not kept:
@@ -112,7 +112,7 @@ def oracle_question(question: Question) -> Question:
     kept = tuple(s for s in question.sessions if s.id in question.gold)
     if not kept:
         raise ArmError(f"{question.id}: none of the answer sessions is in the haystack")
-    return replace(question, sessions=kept)
+    return replace(question, sessions=kept, feed_id=None)  # each question's evidence differs, so the oracle feed is never shared
 
 
 def uses_modes(arm: str) -> tuple[int, ...]:

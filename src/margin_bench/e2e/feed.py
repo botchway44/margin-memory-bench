@@ -132,13 +132,13 @@ def mode1_lines(question: Question) -> tuple[list[Line], list[str]]:
 
 def mode1(question: Question, group: str = "memory") -> Feed:
     lines, padded = mode1_lines(question)
-    chat = neutral_tag(question.id, group)
+    chat = neutral_tag(question.feed_key, group)
     return Feed(1, chat, {"turns.jsonl": _jsonl(_turn_rows(lines))}, ((chat, "turns.jsonl"),), None, "", {"tag": chat, "chat": chat}, tuple(padded))
 
 
 def mode2(question: Question, group: str = "memory") -> Feed:
     padded: list[str] = []
-    tag = neutral_tag(question.id, group)
+    tag = neutral_tag(question.feed_key, group)
     workspace = "p-" + tag[2:]
     files: dict[str, str] = {}
     ingests: list[tuple[str, str]] = []
