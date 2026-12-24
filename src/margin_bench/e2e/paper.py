@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from margin_bench.longctx import litm_original as litm
 from margin_bench.retrieval.longmemeval import Question
 
-from .arms import ArmError, oracle_question
+from .arms import ArmError, est_tokens, oracle_question
 from .jsonx import as_dict, as_list, get_int, get_str
 from .results import SCHEMA, Key, Result
 from .runner import Context
@@ -33,6 +33,7 @@ from .servers import SEED, Servers
 TEMPLATE = ("I will give you several history chats between you and a user. Please answer the question based on the relevant chat history.\n\n\n"
             "History Chats:\n\n{}\n\nCurrent Date: {}\nQuestion: {}\nAnswer:")
 MAX_TOKENS = 4096
+LITM_MAX_TOKENS = 4096  # Lost in the Middle: the paper limits generation to 100 new tokens for non-reasoning models; our reader thinks first, so the limit covers thinking plus answer (the paper's 100 is `--paper-max-tokens 100`)
 TIMEOUT = 3600.0
 
 
@@ -71,6 +72,15 @@ def litm_prompt(question: Question, arm: str) -> str:
     return litm.fill_qa(bare, [litm.DOCUMENT.sub("Document [1]", gold[0], count=1)])  # the oracle file holds that one passage as Document [1]
 
 
+def wanted(question: Question, arm: str) -> bool:
+    """Is this (question, paper arm) worth a call? The closed-book and the oracle prompts are the same at all five positions of a Lost in the Middle question, so they run once, for the position-0 id."""
+    return not (arm in ("paper-closedbook", "paper-oracle") and question.type == "nq-single" and not question.id.endswith("-p00"))
+
+
+def prompt_tokens(question: Question, arm: str) -> int:
+    return est_tokens(prompt_for(question, arm))
+
+
 def prompt_for(question: Question, arm: str) -> str:
     if is_litm(question):
         return litm_prompt(question, arm)
@@ -85,6 +95,8 @@ class Reply:
     prompt_n: int
     predicted_n: int
     ms: int
+    finish_reason: str = ""
+    reasoning_tokens: int = 0
 
 
 def ask(chat_url: str, text: str, max_tokens: int = MAX_TOKENS, timeout: float = TIMEOUT) -> Reply:
@@ -97,7 +109,11 @@ def ask(chat_url: str, text: str, max_tokens: int = MAX_TOKENS, timeout: float =
     choices = as_list(reply.get("choices"), "choices")
     message = as_dict(as_dict(choices[0], "choice").get("message"), "message") if choices else {}
     usage = as_dict(reply.get("usage", {}), "usage")
-    return Reply(get_str(message, "content").strip(), get_int(usage, "prompt_tokens"), get_int(usage, "completion_tokens"), ms)
+    details = usage.get("completion_tokens_details")
+    reported = get_int(as_dict(details, "usage details"), "reasoning_tokens") if isinstance(details, dict) else 0
+    thinking = get_str(message, "reasoning_content")
+    choice = as_dict(choices[0], "choice") if choices else {}
+    return Reply(get_str(message, "content").strip(), get_int(usage, "prompt_tokens"), get_int(usage, "completion_tokens"), ms, get_str(choice, "finish_reason"), reported or est_tokens(thinking))
 
 
 def run_question(ctx: Context, question: Question, window: int, servers: Servers, arm: str = "paper-oracle") -> Result:
@@ -105,14 +121,15 @@ def run_question(ctx: Context, question: Question, window: int, servers: Servers
     key = Key(question.id, 1, window, arm, ctx.background_jobs)
     started = datetime.now(UTC).isoformat(timespec="seconds")
     text = prompt_for(question, arm)
-    limit = ctx.paper_max_tokens if ctx.paper_max_tokens is not None else litm.PAPER_MAX_TOKENS if is_litm(question) else MAX_TOKENS
+    limit = ctx.paper_max_tokens if ctx.paper_max_tokens is not None else LITM_MAX_TOKENS if is_litm(question) else MAX_TOKENS
     reply = ask(servers.chat_url, text, limit)
     result = Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=started, qid=question.id, qtype=question.type, abstention=question.abstention,
         mode=1, window=window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=reply.answer,
-        exit="done" if reply.answer else "empty_answer", cli_exit_code=0, tool_calls=[], compactions=[], compaction_failed=0, feed_events=0, padded_turns=[],
+        exit="length" if reply.finish_reason == "length" else "done" if reply.answer else "empty_answer", cli_exit_code=0, tool_calls=[], compactions=[], compaction_failed=0, feed_events=0, padded_turns=[],
         prompt_n=reply.prompt_n, predicted_n=reply.predicted_n, request_hashes=[], ms={"feed": 0, "ask": reply.ms}, versions=dict(ctx.versions),
-        feed="paper-prompt", notes=[("outside Margin: the Lost in the Middle paper's QA prompt, " + arm if is_litm(question) else "outside Margin: the paper's dated reader prompt over the evidence sessions"), f"prompt chars {len(text)}", f"max_tokens {limit}"],
+        feed="paper-prompt", notes=[("outside Margin: the Lost in the Middle paper's QA prompt, " + arm if is_litm(question) else "outside Margin: the paper's dated reader prompt over the evidence sessions"), f"prompt chars {len(text)}", f"max_tokens {limit}", *([f"finish_reason length: the limit of {limit} tokens was reached (reasoning tokens {reply.reasoning_tokens})"] if reply.finish_reason == "length" else [])],
+        finish_reason=reply.finish_reason, reasoning_tokens=reply.reasoning_tokens,
     )
     ctx.store.write(key, result)
     return result

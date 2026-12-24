@@ -21,7 +21,7 @@ from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
 
 from . import arms as armsmod
-from . import asktools, memcheck, paths, provenance
+from . import asktools, memcheck, paper, paths, provenance
 from . import servers as serversmod
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
@@ -103,6 +103,30 @@ def install_signal_handlers() -> None:
         signal.signal(number, _terminate)
 
 
+def check_litm(questions: list[Question], arms: list[str], args: argparse.Namespace) -> str:
+    """The refusals and notes of a Lost in the Middle run; returns a line to print ('' for any other dataset)."""
+    litm = [q for q in questions if paper.is_litm(q)]
+    if not litm:
+        return ""
+    if "oracle" in arms:
+        raise SystemExit("the Margin `oracle` arm is not the paper's oracle for Lost in the Middle (its sessions hold ten documents, so it gets ten, not one): use `paper-oracle`")
+    wanted = [a for a in arms if a in paper.PAPER_ARMS]
+    if wanted and len(set(args.window)) > 1:
+        raise SystemExit("the paper-style arms do not depend on the window: run them in ONE invocation at one window (they are keyed by window, so a second window would repeat every call)")
+    limit = args.paper_max_tokens if args.paper_max_tokens is not None else paper.LITM_MAX_TOKENS
+    for arm in wanted:
+        needs = [(paper.prompt_tokens(q, arm), q.id) for q in litm if paper.wanted(q, arm)]
+        worst = max(needs, default=(0, ""))
+        for window in args.window:
+            over = sum(1 for n, _ in needs if n + limit > window)
+            if over:
+                raise SystemExit(f"{arm}: {over} of {len(needs)} prompts plus the answer limit of {limit} tokens do not fit the window {window} (the largest, {worst[1]}, is about {worst[0]} tokens): use a larger --window or a smaller --paper-max-tokens")
+    if "floor" in arms and any(q.type == "nq-single" for q in litm):
+        print("note: `floor` is the same feed as `margin` in the single form whenever the window holds it (about 4K tokens): it adds nothing there", file=sys.stderr)
+    skipped = sum(1 for q in litm for a in wanted if not paper.wanted(q, a))
+    return f"{skipped} paper-closedbook/paper-oracle call(s) left out: they are the same at all five positions, so they run once per question (the position-0 id)" if skipped else ""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     arms: list[str] = args.arm or ["margin"]
@@ -127,14 +151,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.order == "reverse":
         questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
         arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
+    litm_arms = check_litm(questions, arms, args)
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
-    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
+    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if paper.wanted(q, a)]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
-    gone: set[tuple[str, int, int]] = set() if args.retry_failed else {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in store.failed_records()}  # per (question, mode, window) cell
-    dropped = [t for t in plan if (t[0].id, t[1], t[2]) in gone and not store.done(keys[t])]
+    records = [] if args.retry_failed else store.failed_records()
+    gone: set[tuple[str, int, int]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in records if get_str(r, "arm") not in paper.PAPER_ARMS}  # per (question, mode, window) cell
+    gone_arms: set[tuple[str, int, int, str]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window"), get_str(r, "arm")) for _, r in records if get_str(r, "arm") in paper.PAPER_ARMS}  # a paper arm drops only itself
+    dropped = [t for t in plan if ((t[0].id, t[1], t[2], t[3]) in gone_arms if t[3] in paper.PAPER_ARMS else (t[0].id, t[1], t[2]) in gone) and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
+    if litm_arms:
+        print(litm_arms, flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
@@ -169,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
                                                   "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
         ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding, args.paper_max_tokens)
-        sampler, state = Sampler(store), RunState(dropped=gone)
+        sampler, state = Sampler(store), RunState(dropped=gone, dropped_arms=gone_arms)
         for window in args.window:
             log_dir = args.work / "logs" / run_id / f"servers-{window}"
             if args.phase in ("feed", "both"):

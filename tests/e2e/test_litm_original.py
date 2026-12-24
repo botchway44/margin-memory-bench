@@ -6,6 +6,7 @@ import gzip
 import json
 from collections import Counter
 from pathlib import Path
+from typing import Self
 
 import pytest
 
@@ -252,8 +253,8 @@ def run_arm(tmp_path: Path, question: Question, arm: str, answer: str, paper_max
 def test_each_paper_arm_makes_one_call_with_the_papers_prompt_and_limit(tmp_path: Path, single: list[Question], arm: str) -> None:
     got, body = run_arm(tmp_path, single[0], arm, "  Ansa0x  ")
     assert got["answer"] == "Ansa0x" and got["arm"] == arm and got["mode"] == 1 and got["exit"] == "done" and got["qtype"] == "nq-single"
-    assert body["messages"] == [{"role": "user", "content": paper.prompt_for(single[0], arm)}] and body["temperature"] == 0 and body["max_tokens"] == 100 and "tools" not in body
-    assert "max_tokens 100" in str(got["notes"]) and "Lost in the Middle" in str(got["notes"])
+    assert body["messages"] == [{"role": "user", "content": paper.prompt_for(single[0], arm)}] and body["temperature"] == 0 and body["max_tokens"] == 4096 and "tools" not in body
+    assert "max_tokens 4096" in str(got["notes"]) and "Lost in the Middle" in str(got["notes"]) and got["finish_reason"] == "stop"
 
 
 def test_the_paper_answer_limit_can_be_raised_for_a_thinking_model(tmp_path: Path, single: list[Question]) -> None:
@@ -265,13 +266,13 @@ def test_the_paper_arms_run_through_the_runner_and_resume(tmp_path: Path, data: 
     entries, _ = orig.load_entries(data)
     rows, _side, _ = orig.single_form(entries[:1])
     path = tmp_path / "questions.json"
-    path.write_text(json.dumps(rows[:2]), encoding="utf-8")
+    path.write_text(json.dumps(rows[:2]), encoding="utf-8")  # positions 0 and 4
     args = ["--mode", "1", "--window", "16384", "--arm", "paper-closedbook", "--arm", "paper-full", "--arm", "paper-oracle"]
     assert drive(tmp_path, path, *args) == 0
-    assert len(list((tmp_path / "work" / "results").rglob("*.json"))) == 6
+    assert len(list((tmp_path / "work" / "results").rglob("*.json"))) == 4  # paper-full twice; closed book and oracle once (the position-0 id)
     capsys.readouterr()
     assert drive(tmp_path, path, *args, "--dry-run") == 0
-    assert capsys.readouterr().out.splitlines()[0] == "6 runs, 6 finished, 0 to do"
+    assert capsys.readouterr().out.splitlines()[0] == "4 runs, 4 finished, 0 to do"
     with pytest.raises(ConfigMismatch):  # another answer limit is another configuration: a resume under it is refused, not silently mixed
         drive(tmp_path, path, *args, "--paper-max-tokens", "64")
 
@@ -321,3 +322,152 @@ def test_score_main_reads_the_alias_lists_from_side_json(tmp_path: Path, data: P
     verdicts = {p.name: json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "work" / "judged").rglob("*.json")}
     assert sorted(v["official"] for v in verdicts.values()) == [False, True]
     assert all(v["metric"] == "best_subspan_em" for v in verdicts.values())
+
+
+def test_only_the_first_line_of_the_answer_is_scored_as_the_papers_evaluation_does() -> None:
+    assert score.paper_em("Bob\nZed", ["Zed"]) is False and score.paper_any_line("Bob\nZed", ["Zed"]) is True  # a later line is a diagnostic, never the score
+    assert score.paper_em("Zed\nthe long story", ["Zed"]) is True and score.paper_em("  \nZed", ["Zed"]) is True  # the paper strips the completion first, so leading blank lines do not hide the answer
+    assert score.paper_em("<think>Bob\nZed</think>\nZed is it\nmore", ["Zed"]) is True and score.paper_em("<think>Zed</think>Bob\nZed", ["Zed"]) is False
+    q = questions_of([{"question_id": "x", "question_type": "nq-single", "question": "q? Answer in a few words.", "question_date": "2024/01/01 (Mon) 09:00", "answer": "Zed", "haystack_session_ids": ["s"],
+                       "haystack_dates": ["2024/01/01 (Mon) 09:00"], "haystack_sessions": [[]], "answer_session_ids": ["s"]}])[0]
+    got = score.verdict(q, "Bob\nZed", "", ["Zed"])
+    assert got["official"] is False and got["any_line"] is True and got["strict"] is False
+
+
+class FakeReply:
+    def __init__(self, body: dict[str, object]) -> None:
+        self.body = json.dumps(body).encode()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.body
+
+
+def served(monkeypatch: pytest.MonkeyPatch, content: str, finish: str, usage: dict[str, object], thinking: str = "") -> None:
+    reply = {"choices": [{"message": {"role": "assistant", "content": content, "reasoning_content": thinking}, "finish_reason": finish}], "usage": usage}
+    monkeypatch.setattr(paper.urllib.request, "urlopen", lambda *_a, **_k: FakeReply(reply))
+
+
+def ran(tmp_path: Path, question: Question) -> dict[str, object]:
+    from margin_bench.e2e.servers import Servers
+
+    work = tmp_path / "work"
+    with ProcessManager(work / "logs") as procs:
+        ctx = Context(MarginCli(Path("not-used.js"), procs), procs, ResultStore(work), work, "run-1", "cfg", {"kind": "test"}, False)
+        paper.run_question(ctx, question, 16384, Servers("x", "http://127.0.0.1:9", 16384, ()), "paper-full")
+    return ResultStore(work).read(Key(question.id, 1, 16384, "paper-full", False))
+
+
+def test_the_finish_reason_and_the_thinking_are_recorded_and_a_length_stop_is_flagged(tmp_path: Path, single: list[Question], monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
+    served(monkeypatch, "", "length", {"prompt_tokens": 4000, "completion_tokens": 4096, "completion_tokens_details": {"reasoning_tokens": 4090}}, "x" * 700)
+    got = ran(tmp_path, single[0])
+    assert got["finish_reason"] == "length" and got["exit"] == "length" and got["reasoning_tokens"] == 4090 and got["answer"] == "" and "finish_reason length" in str(got["notes"])
+    out = tmp_path / "o"
+    assert conv.main(["--data", str(data), "--out", str(out), "--sample", "1"]) == 0
+    qs = parse((out / "questions.json").read_text(encoding="utf-8"))
+    store = ResultStore(tmp_path / "w2")
+    from .test_run import fake_result
+
+    key = Key(qs[0].id, 1, 16384, "paper-full", False)
+    result = fake_result(key, "")
+    result.finish_reason = "length"
+    store.write(key, result)
+    assert score.main(["--work", str(tmp_path / "w2"), "--questions", str(out / "questions.json")]) == 0
+    verdict = json.loads(next((tmp_path / "w2" / "judged").rglob("*.json")).read_text(encoding="utf-8"))
+    assert "finish_reason length" in verdict["flags"] and verdict["official"] is False
+
+
+def test_the_reasoning_tokens_are_estimated_from_the_thinking_when_the_server_reports_none(tmp_path: Path, single: list[Question], monkeypatch: pytest.MonkeyPatch) -> None:
+    served(monkeypatch, "Ansa0x", "stop", {"prompt_tokens": 10, "completion_tokens": 30}, "t" * 350)
+    got = ran(tmp_path, single[0])
+    assert got["finish_reason"] == "stop" and got["exit"] == "done" and got["reasoning_tokens"] == 100 and "finish_reason length" not in str(got["notes"])
+
+
+def lit_questions(tmp_path: Path, data: Path, count: int = 2) -> Path:
+    entries, _ = orig.load_entries(data)
+    rows, _side, _ = orig.single_form(entries[:1])
+    path = tmp_path / "questions.json"
+    path.write_text(json.dumps(rows[:count]), encoding="utf-8")
+    return path
+
+
+def test_a_paper_arm_that_fails_twice_drops_only_itself_not_margin_or_floor(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    path = lit_questions(tmp_path, data)
+
+    def broken(*_a: object, **_k: object) -> paper.Reply:
+        raise OSError("the server went away")
+
+    monkeypatch.setattr(paper, "ask", broken)
+    args = ["--mode", "1", "--window", "16384", "--arm", "margin", "--arm", "paper-full"]
+    assert drive(tmp_path, path, *args, "--order", "reverse") == 0  # reverse: the paper arm runs BEFORE margin and fails first
+    work = tmp_path / "work"
+    ids = [q["question_id"] for q in json.loads(path.read_text(encoding="utf-8"))]
+    assert all(ResultStore(work).done(Key(i, 1, 16384, "margin", False)) for i in ids)  # margin ran for both questions
+    assert not list((work / "results").rglob("paper-full/*.json")) and len(list((work / "failed").rglob("paper-full/*.json"))) == 2
+    capsys.readouterr()
+    assert drive(tmp_path, path, *args, "--dry-run") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "4 runs, 2 finished, 0 to do, 2 dropped (failed twice; --retry-failed runs them again)"
+
+
+def test_a_failed_margin_arm_does_not_stop_the_paper_arm(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = lit_questions(tmp_path, data, 1)
+    ids = [q["question_id"] for q in json.loads(path.read_text(encoding="utf-8"))]
+    ResultStore(tmp_path / "work").write_failed(Key(ids[0], 1, 16384, "margin", False), {"qid": ids[0], "mode": 1, "window": 16384, "arm": "margin"})
+    assert drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "margin", "--arm", "paper-full") == 0
+    assert ResultStore(tmp_path / "work").done(Key(ids[0], 1, 16384, "paper-full", False)) and not ResultStore(tmp_path / "work").done(Key(ids[0], 1, 16384, "margin", False))
+
+
+def test_a_prompt_that_does_not_fit_the_window_is_refused_up_front(tmp_path: Path, data: Path) -> None:
+    path = lit_questions(tmp_path, data)
+    with pytest.raises(SystemExit, match="do not fit the window 4096"):
+        drive(tmp_path, path, "--mode", "1", "--window", "4096", "--arm", "paper-full")  # about 480 estimated tokens + the 4096 answer limit
+    assert drive(tmp_path, path, "--mode", "1", "--window", "4096", "--arm", "paper-full", "--paper-max-tokens", "100", "--dry-run") == 0  # the paper's own limit fits
+    with pytest.raises(SystemExit, match="ONE invocation at one window"):
+        drive(tmp_path, path, "--mode", "1", "--window", "16384", "--window", "32768", "--arm", "paper-full")
+    with pytest.raises(SystemExit, match="not the paper's oracle"):
+        drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "oracle")
+
+
+def test_the_closed_book_and_oracle_calls_are_made_once_per_question_but_a_bundle_asks_every_question(tmp_path: Path, data: Path) -> None:
+    entries, _ = orig.load_entries(data)
+    singles = questions_of(orig.single_form(entries[:1])[0])
+    assert [paper.wanted(q, "paper-closedbook") for q in singles] == [True, False, False, False, False] and [paper.wanted(q, "paper-oracle") for q in singles] == [True, False, False, False, False]
+    assert all(paper.wanted(q, "paper-full") for q in singles)  # the 20 documents are in a different order at each position
+    assert all(paper.wanted(q, "paper-oracle") for q in questions_of(orig.bundle_form(entries, 2, 7)[0]))  # ten different questions
+    assert paper.wanted(parse(json.dumps([{"question_id": "p-p04", "question_type": "multi-session", "question": "q", "question_date": "d", "answer": "a", "haystack_session_ids": ["s"], "haystack_dates": ["d"],
+                                           "haystack_sessions": [[]], "answer_session_ids": ["s"]}]))[0], "paper-oracle")  # a LongMemEval question is never skipped
+
+
+def test_an_explicit_limit_and_the_default_are_different_configurations(tmp_path: Path, data: Path) -> None:
+    path = lit_questions(tmp_path, data, 1)
+    assert drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "paper-closedbook") == 0
+    with pytest.raises(ConfigMismatch):
+        drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "paper-closedbook", "--paper-max-tokens", "4096")  # the same number, but written down: another hash
+
+
+def test_an_alias_that_normalises_to_nothing_is_counted_and_never_dropped(tmp_path: Path) -> None:
+    damage: dict[tuple[int, str], dict[str, object]] = {(6, key): {"answers": ["Ansa6x", "*"]} for key in ("0", "4", "9", "14", "19", "oracle")}
+    folder = write_data(tmp_path / "d", damage=damage)
+    entries, skipped = orig.load_entries(folder)
+    assert len(entries) == N and not skipped
+    assert conv.main(["--data", str(folder), "--out", str(tmp_path / "o"), "--sample", "300"]) == 0
+    report = json.loads((tmp_path / "o" / "side.json").read_text(encoding="utf-8"))["report"]
+    assert report["questions_with_an_alias_that_normalises_to_nothing"] == {"in_data": [6], "in_sample": [6]} and report["selected_questions"] == N
+
+
+def test_a_resume_after_a_paper_failure_still_plans_margin_for_the_same_questions(tmp_path: Path, data: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    path = lit_questions(tmp_path, data)
+
+    def broken(*_a: object, **_k: object) -> paper.Reply:
+        raise OSError("the server went away")
+
+    monkeypatch.setattr(paper, "ask", broken)
+    assert drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "paper-full") == 0
+    capsys.readouterr()
+    assert drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "margin", "--arm", "paper-full", "--dry-run") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "4 runs, 0 finished, 2 to do, 2 dropped (failed twice; --retry-failed runs them again)"

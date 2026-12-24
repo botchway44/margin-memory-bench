@@ -75,6 +75,8 @@ class Result:
     snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)
     fed_store_sha256: str = ""  # hash of the fed folder itself, after the feed
     request_hashes_normalised: list[str] = field(default_factory=list)  # the same bodies hashed with the work folder replaced by $WORK: equal across repeats in different folders
+    finish_reason: str = ""  # the paper-style arms: why the server stopped (`stop`, or `length` = the answer limit was reached, often inside the thinking); "" for the Margin arms and older files
+    reasoning_tokens: int = 0  # the paper-style arms: thinking tokens (from the server's usage when it reports them, else estimated from `reasoning_content` at 3.5 characters a token)
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 

@@ -468,7 +468,14 @@ def main_original(args: argparse.Namespace) -> int:
     sums[orig.ORACLE_FILE] = hashlib.sha256((args.data / orig.ORACLE_FILE).read_bytes()).hexdigest()
     settings = {"variant": "original", "form": args.form, "seed": args.seed, "sample": args.sample if args.form == "single" else None, "bundles": args.bundles if args.form == "bundle" else None,
                 "positions": list(orig.POSITIONS), "question_suffix": SUFFIX, "session_turns": SESSION_TURNS, "data_sha256": sums, "paper": orig.pin()}
-    report: dict[str, object] = {"usable_questions": len(entries), "skipped": dict(skipped), "skipped_total": sum(skipped.values()), "selected_questions": len(chosen), **info}
+    from margin_bench.e2e.score import normalise
+
+    # an alias that normalises to nothing matches ANY response, in the paper too: counted, never dropped
+    def empty(es: list[orig.Entry]) -> list[int]:
+        return sorted(e.index for e in es if any(not normalise(a) for a in e.answers))
+
+    report: dict[str, object] = {"usable_questions": len(entries), "skipped": dict(skipped), "skipped_total": sum(skipped.values()), "selected_questions": len(chosen),
+                                 "questions_with_an_alias_that_normalises_to_nothing": {"in_data": empty(entries), "in_sample": empty(chosen)}, **info}
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "questions.json").write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
     (args.out / "side.json").write_text(json.dumps({"settings": settings, "report": report, "questions": side}, ensure_ascii=False, indent=1), encoding="utf-8")

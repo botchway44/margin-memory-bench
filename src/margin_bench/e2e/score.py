@@ -1,10 +1,13 @@
-"""`python -m margin_bench.e2e.score`: score every result file of a work folder WITHOUT a judge (Lost in the Middle, counterfactual variant).
+"""`python -m margin_bench.e2e.score`: score every result file of a work folder WITHOUT a judge (Lost in the Middle, both variants).
 
     python -m margin_bench.e2e.score --work <work folder> --questions <converted questions.json> [--side <side.json>]
 
 The right answer of a question is its `answer` field in the converted file (the REPLACEMENT value, see longctx/convert_litm.py). The metric is `best_subspan_em` of the Lost in the Middle
 repository (Liu et al. 2023, MIT, `src/lost_in_the_middle/metrics.py`): normalise as the SQuAD script does (lower case, no punctuation, no articles a/an/the, single spaces) and call the
-response correct when the normalised right answer occurs in the normalised response. Ported here, not fetched; `<think>` blocks are cut out first.
+response correct when the normalised right answer occurs in the normalised response. Ported here (the original variant's port is tested against the paper's own file at its pinned commit, longctx/litm_original.py); `<think>` blocks are cut out first.
+
+For the original variant (alias lists in `side.json`) the right answer is any accepted answer and only the FIRST LINE of the response is scored, as the paper's evaluate_qa_responses.py does (`any_line` records
+the whole-response result as a diagnostic). A result whose `finish_reason` is `length` is flagged.
 
 For each `<work>/results/**/*.json` without a verdict it writes `<work>/judged/<same path>` in the shape analysis/outcomes.py reads (`path: "metric"`; `official` = best_subspan_em, `strict` = the same with whole words only) and
 adds `flags` (also `said_original`: the response holds the ORIGINAL answer, i.e. it came from memory of the real world) for the answers a person should read: more than 40 words, or a refusal ("I don't know", "not mentioned", ...). It never starts a server.
@@ -76,9 +79,20 @@ def flags_of(response: str, original: str = "") -> list[str]:
     return out
 
 
+def paper_first_line(response: str) -> str:
+    """What the paper scores: the first line of the answer (`model_answer.split("\n")[0].strip()` in evaluate_qa_responses.py), so a model cannot pass by copying the context. The thinking is cut first."""
+    return strip_think(response).split("\n")[0].strip()
+
+
 def paper_em(response: str, answers: Sequence[str]) -> bool:
-    """`best_subspan_em` of the Lost in the Middle repository, exactly: over ALL accepted answers (the alias list), correct when any normalised answer occurs in the normalised response.
-    Unlike `best_subspan_em` above it keeps the paper's reading of an answer that normalises to nothing ("the"): that matches any response."""
+    """`best_subspan_em` of the Lost in the Middle repository, exactly, as `get_metrics_for_example` applies it: over ALL accepted answers (the alias list), on the FIRST LINE of the response,
+    correct when any normalised answer occurs in the normalised line. Unlike `best_subspan_em` above it keeps the paper's reading of an answer that normalises to nothing ("the"): that matches anything."""
+    said = normalise(paper_first_line(response))
+    return any(normalise(a) in said for a in answers)
+
+
+def paper_any_line(response: str, answers: Sequence[str]) -> bool:
+    """The same over the whole response (a diagnostic only, never the score): it shows how often the answer is on a later line."""
     said = normalise(strip_think(response))
     return any(normalise(a) in said for a in answers)
 
@@ -87,7 +101,8 @@ def verdict(question: Question, response: str, original: str = "", accepted: Seq
     if accepted:  # the original variant: every accepted answer counts, as in the paper; said_original does not apply
         correct = paper_em(response, accepted)
         return {"question_id": question.id, "question_type": question.type, "abstention": False, "path": "metric", "metric": "best_subspan_em", "precheck": "undecided", "precheck_reason": "",
-                "reply": "", "official": correct, "strict": any(whole_word_em(response, a) for a in accepted), "error": "", "flags": flags_of(response), "right_answer": " | ".join(accepted)}
+                "reply": "", "official": correct, "strict": any(whole_word_em(paper_first_line(response), a) for a in accepted), "any_line": paper_any_line(response, accepted), "error": "", "flags": flags_of(response),
+                "right_answer": " | ".join(accepted)}
     correct = best_subspan_em(response, question.answer)
     strict = whole_word_em(response, question.answer)
     return {"question_id": question.id, "question_type": question.type, "abstention": False, "path": "metric", "metric": "best_subspan_em", "precheck": "undecided", "precheck_reason": "",
@@ -109,6 +124,8 @@ def score_work(work: Path, questions: dict[str, Question], originals: dict[str, 
         if qid not in questions:
             raise SystemExit(f"{path}: question {qid!r} is not in the questions file")
         out = verdict(questions[qid], get_str(result, "answer"), (originals or {}).get(qid, ""), (accepted or {}).get(qid, ()))
+        if get_str(result, "finish_reason") == "length" and isinstance(out["flags"], list):
+            out["flags"].append("finish_reason length")  # the answer limit was reached (often inside the thinking): the answer may be missing, not wrong
         atomic_write(target, json.dumps(out, indent=1, ensure_ascii=False) + "\n")
         written += 1
         for flag in out["flags"] if isinstance(out["flags"], list) else []:

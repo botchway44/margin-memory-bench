@@ -38,6 +38,7 @@ class MemorySettings:
 @dataclass
 class RunState:
     dropped: set[tuple[str, int, int]] = field(default_factory=set)  # (question id, mode, window) cells where the question failed twice: dropped from every arm of THAT cell only
+    dropped_arms: set[tuple[str, int, int, str]] = field(default_factory=set)  # a paper-style arm has no feed and shares nothing with the Margin arms: when it fails twice only that arm is dropped
     waiting: int = 0  # runs the ask phase could not start because their feed is missing
 
 
@@ -61,6 +62,12 @@ def check_memory(spec: ServerSpec, phase: str, mem: MemorySettings, window: int,
                            max_swap_used_bytes=mem.max_swap_used_bytes, gpu_models=gpu_models(spec, phase), window=window, work=work, min_free_disk_bytes=mem.min_free_disk_bytes)
     except memcheck.MemoryRefused as error:
         raise SystemExit(f"memory pre-flight refused before the {phase} phase: {error}") from error
+
+
+def is_dropped(state: RunState, question: Question, mode: int, window: int, arm: str) -> bool:
+    if arm in paper.PAPER_ARMS:
+        return (question.id, mode, window, arm) in state.dropped_arms
+    return (question.id, mode, window) in state.dropped
 
 
 def job_of(question: Question, mode: int, window: int, arm: str) -> FeedJob | None:
@@ -106,7 +113,7 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
     runnable: list[tuple[Item, FeedJob | None, dict[str, object] | None]] = []
     for item in todo:
         question, mode, w, arm = item
-        if w != window or (question.id, mode, w) in state.dropped:
+        if w != window or is_dropped(state, question, mode, w, arm):
             continue
         job = job_of(question, mode, w, arm)
         fed = read_fed(ctx.work, job) if job else None
@@ -124,12 +131,16 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
         servers = Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
         sampler.window_start(window, chat.pid)
         for (question, mode, _w, arm), job, fed in runnable:
-            if (question.id, mode, window) in state.dropped:
+            if is_dropped(state, question, mode, window, arm):
                 continue
             key = Key(question.id, mode, window, arm, ctx.background_jobs)
             result = _ask_one(ctx, key, question, arm, servers, job, fed)
             sampler.after_question(window, chat.pid)
             if result is None:
+                if arm in paper.PAPER_ARMS:
+                    state.dropped_arms.add((question.id, mode, window, arm))
+                    print(f"{question.id} mode {mode} window {window} {arm}: DROPPED after {ATTEMPTS} failed attempts, this arm only (see failed/)", flush=True)
+                    continue
                 state.dropped.add((question.id, mode, window))
                 print(f"{question.id} mode {mode} window {window} {arm}: DROPPED after {ATTEMPTS} failed attempts, from every arm of this window and mode (see failed/)", flush=True)
                 continue
