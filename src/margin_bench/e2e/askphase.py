@@ -43,6 +43,15 @@ def _snapshot(ctx: Context, cli: MarginCli, source: Path, copy: Path) -> CliRun:
     return run
 
 
+def fresh_dir(path: Path) -> Path:
+    """An empty folder at `path`: whatever a previous ask left in it is removed, and the result is checked to be empty."""
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True, exist_ok=True)
+    if any(path.iterdir()):
+        raise FeedFailed(f"{path.name}: could not be emptied before the ask")
+    return path
+
+
 def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, servers: Servers) -> Result:
     question, mode, window = job.question, job.mode, job.window
     key = Key(question.id, mode, window, arm, ctx.background_jobs)
@@ -50,8 +59,7 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     (ctx.work / "bench-settings.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
     scratch = ctx.work / "scratch" / f"ask-{job.ident}"  # ONE path per feed: the arms ask it in turn, so the model reads the same path in every arm
     dump_name = f"req-{armsmod.ARMS.index(arm)}"
-    cwd = scratch / "cwd"
-    cwd.mkdir(parents=True, exist_ok=True)
+    cwd = fresh_dir(scratch / "cwd")  # the same path for every question of the feed, but never a file left by the previous ask
     copy = scratch / "store"
     cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, {**ctx.cli.env, **search_env(arm)}, ctx.cli.timeout)  # MARGIN_SEARCH: hybrid for the product arm, fts for the others
     run_start = datetime.now(UTC).isoformat(timespec="seconds")
