@@ -81,6 +81,8 @@ def test_one_question_dry_run_gives_the_scripted_answer(cli: Path, tmp_path: Pat
     assert "--no-cwd" in ask and ask[ask.index("--date") + 1] == "2024/03/02 (Sat) 10:00" and ask[ask.index("--conv") + 1] == (feed.neutral_tag("q2", "memory") if mode == 1 else feed.neutral_tag("q2", "memory") + "-q")
     # background jobs off: the stack got no --model, so the store's model gate is never free
     assert "--model" not in commands[0] and "--summary-url" in commands[0]
+    # the store's pin observer must not wait 20 s per long user turn for a chat model that is not there (it made a 16K feed take about two hours)
+    assert all(c[c.index("--background-jobs") + 1] == "off" for c in commands if "stack" in c[:3])
     # nothing named a live port, every child is gone
     assert all(not live_port_words(c) for c in commands)
     assert leftovers(work) == []
