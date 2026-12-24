@@ -66,15 +66,17 @@ What it measures: whether Margin's memory (summaries, notebook, search) lets the
 
 Data: the 20-document NaturalQuestions files of [Lost in the Middle](https://github.com/nelson-liu/lost-in-the-middle) (Liu et al. 2023, code MIT, data CC BY-SA 4.0 derived from NaturalQuestions, Kwiatkowski et al. 2019, CC BY-SA 3.0). Keep the data OUTSIDE git. This repo holds the converter and the scorer only; the converted passages are a derivative under the same CC BY-SA licence and are not committed.
 
-Counterfactual: in each question's gold passage the gold answer is replaced, everywhere it occurs, by a different value of the same kind taken from other questions' gold answers (seeded). The right answer is what the passage now says, so the model cannot know it from training, and no screening of known questions is needed. Questions whose answer is not verbatim in the gold passage are skipped and counted. A bundle is the gold passages of 10 questions at 10 different depths plus their 19 hard negatives each, one passage per user turn; the 10 questions share one fed history and each is asked on its own copy.
+Counterfactual: in each question's gold passage the gold answer is replaced, everywhere it occurs, by a different value of the same type and size taken from other questions' gold answers (seeded). The variant covers who / when (what year) / where / how-many questions only: a year replaces a year, digits replace digits, 2-3 capitalised alphabetic words replace a who answer, 1-2 such words a where answer; every other question type is skipped, as is any question where part of the original (another accepted answer, a word of it, a substring such as "1990s") would survive in the passage. The right answer is what the passage now says, so the model cannot know it from training, and no screening of known questions is needed. Questions whose answer is not verbatim in the gold passage are skipped and counted. A bundle is the gold passages of 10 questions at 10 different depths plus their 19 hard negatives each, one passage per user turn; the 10 questions share one fed history and each is asked on its own copy.
 
 ```
 python -m margin_bench.longctx.convert_litm --data <lost-in-the-middle folder> --out <folder outside git> --bundles 4 --seed 7
-python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 65536 --arm margin --arm floor
+python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 16384 --arm margin --arm floor
 python -m margin_bench.e2e.score --work <neutral folder> --questions <out>/questions.json
 ```
 
-`score` is the paper's `best_subspan_em` (the normalised right answer occurs in the normalised response, `<think>` blocks cut out first); answers over 40 words and refusals are flagged for a hand check. `side.json` (original answer, replacement, depth of every question) stays with the converted data and is never shown to the model.
+A bundle is about 30-35K estimated tokens, so 16K is the main margin-vs-floor cell (the floor sees about half of it and the memory has to compact), 32K is a mild-compaction cell, and 64K is only an everything-fits ceiling (floor holds the whole bundle there). Mode 2 (one chat per session) does not compact and tests search only.
+
+`score` is the paper's `best_subspan_em` (the normalised right answer occurs in the normalised response, `<think>` blocks cut out first); a stricter whole-word variant is written next to it (`strict`). Answers over 40 words, refusals, and answers that contain the ORIGINAL answer (`said_original`, from `side.json`) are flagged for a hand check. `--questions` is required and must be outside the work folder. `side.json` (original answer, replacement, depth of every question) stays with the converted data and is never shown to the model.
 
 ## Layout
 

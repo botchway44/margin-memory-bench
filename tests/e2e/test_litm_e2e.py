@@ -201,8 +201,143 @@ def test_the_scorer_writes_verdicts_the_analysis_reads(tmp_path: Path, converted
     for q, said in zip(qs, [qs[0].answer.upper() + ".", "no idea"]):
         store.write(Key(q.id, 1, 65536, "margin", False), fake_result(Key(q.id, 1, 65536, "margin", False), said))
     written, flagged = score.score_work(work, {q.id: q for q in qs})
-    assert written == 2 and flagged == Counter()
+    assert written == 2 and flagged == Counter({"refusal": 1})
     again, _ = score.score_work(work, {q.id: q for q in qs})
     assert again == 0  # a resume asks nothing twice
     got = outcomes.load(work)
     assert {o.qid: o.correct for o in got.get(("margin", 1, 65536)).values()} == {qs[0].id: True, qs[1].id: False}
+
+
+def test_the_scorer_flags_the_original_answer_and_reports_the_strict_variant(tmp_path: Path, converted: conv.Converted) -> None:
+    from .test_run import fake_result
+
+    q = questions_of(converted)[0]
+    original = str(converted.side[0]["original_answer"])
+    store = ResultStore(tmp_path / "work")
+    key = Key(q.id, 1, 65536, "margin", False)
+    store.write(key, fake_result(key, f"It was {original}, I think."))
+    _, flagged = score.score_work(tmp_path / "work", {q.id: q}, {q.id: original})
+    assert flagged == Counter({"said_original": 1})
+    verdict = json.loads((tmp_path / "work" / "judged" / key.relative().relative_to("results")).read_text(encoding="utf-8"))
+    assert verdict["official"] is False and "said_original" in verdict["flags"]
+    loose = score.verdict(q, q.answer + "7")  # the right answer inside a longer word: counts for the paper's metric, not for the strict one
+    assert loose["official"] is True and loose["strict"] is False
+    assert score.best_subspan_em("in 19861", "1986") and not score.whole_word_em("in 19861", "1986")  # the paper's metric is a substring; the strict one is whole words
+    assert score.whole_word_em("It was 1986.", "1986")
+    assert score.flags_of("no idea") == ["refusal"] and score.flags_of("unknown") == ["refusal"] and score.flags_of("It cannot be determined") == ["refusal"]
+
+
+def test_the_scorer_needs_the_questions_outside_the_work_folder(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    inside = tmp_path / "work" / "questions.json"
+    inside.write_text("[]", encoding="utf-8")
+    with pytest.raises(SystemExit, match="inside --work"):
+        score.main(["--work", str(tmp_path / "work"), "--questions", str(inside)])
+    with pytest.raises(SystemExit):
+        score.main(["--work", str(tmp_path / "work")])  # --questions is required
+
+
+def test_the_source_of_a_converted_file_is_not_labelled_longmemeval(tmp_path: Path, converted: conv.Converted) -> None:
+    from margin_bench.e2e import provenance
+
+    folder = tmp_path / "d"
+    folder.mkdir()
+    (folder / "questions.json").write_text("[]", encoding="utf-8")
+    assert provenance.dataset_source(folder / "questions.json") == provenance.LME_SOURCE
+    (folder / "side.json").write_text(json.dumps({"settings": {"variant": "counterfactual"}}), encoding="utf-8")
+    assert "lost-in-the-middle" in provenance.dataset_source(folder / "questions.json") and "LongMemEval" not in provenance.dataset_source(folder / "questions.json")
+
+
+def test_questions_are_typed_by_their_first_interrogative_and_answers_must_fit_the_type() -> None:
+    kinds = {"who wrote it": "who", "in what year did it end": "year", "when did it end": "year", "how many legs": "count", "where is it": "where", "what is it": None, "how do i": None,
+             "which team won": None, "whose car is it": None, "the man who knew when": "who"}
+    assert {q: conv.question_kind(q) for q in kinds} == kinds
+    assert conv.fits("year", "1986") and not conv.fits("year", "19860") and not conv.fits("year", "Paris")
+    assert conv.fits("count", "660") and not conv.fits("count", "660 quadrillion US gallons")
+    assert conv.fits("who", "Alice Adler") and conv.fits("who", "Mary Jane Watson") and not conv.fits("who", "Alice") and not conv.fits("who", "Book of Job") and not conv.fits("who", "Alice B. Toklas")
+    assert conv.fits("where", "Toledo") and conv.fits("where", "New York") and not conv.fits("where", "inside the cell nucleus") and not conv.fits("where", "Los Angeles County Jail")
+
+
+def mixed(n: int = 160) -> list[conv.Raw]:
+    """Questions of every type, so a replacement has to come from the right bucket."""
+    out: list[conv.Raw] = []
+    for i in range(n):
+        kind = i % 5
+        if kind == 0:
+            out.append(raw(i))  # who
+        elif kind == 1:
+            year = str(1900 + i)
+            out.append(conv.Raw(i, f"when was event {i} held", (year,), (f"Event {i}", f"Event {i} was held in {year} at the hall."), raw(i).negatives))
+        elif kind == 2:
+            count = str(100 + i * 3)
+            out.append(conv.Raw(i, f"how many seats did hall {i} have", (count,), (f"Hall {i}", f"Hall {i} had {count} seats in total."), raw(i).negatives))
+        elif kind == 3:
+            place = ["Toledo", "Lisbon", "Oslo", "Dakar", "Quito", "Lima"][i % 6] + ("" if i < 30 else f" {LAST[i % 8]}")
+            out.append(conv.Raw(i, f"where is hall {i}", (place,), (f"Hall {i}", f"Hall {i} stands in {place} near the river."), raw(i).negatives))
+        else:
+            out.append(conv.Raw(i, f"what is hall {i} made of", ("Stone",), (f"Hall {i}", f"Hall {i} is made of Stone."), raw(i).negatives))
+    return out
+
+
+def test_a_replacement_has_the_type_of_the_question_and_other_types_are_skipped() -> None:
+    done = conv.convert(mixed(), 2, 7)
+    assert len(done.questions) == 20
+    kinds = Counter(str(r["kind"]) for r in done.side)
+    assert set(kinds) == {"who", "year", "count", "where"}
+    for row in done.side:
+        kind, orig, new = str(row["kind"]), str(row["original_answer"]), str(row["replacement"])
+        assert conv.fits(kind, new) and abs(conv.size(kind, orig) - conv.size(kind, new)) <= 1
+    assert done.skipped.get("question type not covered (only who / when / where / how many)", 0) > 0
+
+
+def raw_with(text: str, answers: tuple[str, ...], question: str = "who won contest number 1", title: str = "Contest 1") -> conv.Raw:
+    return conv.Raw(1, question, answers, (title, text), raw(1).negatives)
+
+
+@pytest.mark.parametrize(
+    ("text", "answers", "title", "left"),
+    [
+        ("Alice Adler won. Later Adler retired.", ("Alice Adler",), "Contest 1", "word 'Adler'"),  # a word of the original survives
+        ("Alice Adler won; also known as the Champ.", ("Alice Adler", "the Champ"), "Contest 1", "alias 'the Champ'"),  # another accepted answer survives
+        ("In 1990 and through the 1990s it grew.", ("1990",), "Contest 1", "the original as a substring"),  # catches 1990s
+        ("Alice Adler won.", ("Alice Adler",), "Prize of Adler Hall", "word 'Adler'"),  # in the title
+        ("Alice Adler won.", ("Alice Adler",), "Contest 1", None),  # clean
+    ],
+)
+def test_nothing_of_the_original_may_survive_in_the_gold_passage(text: str, answers: tuple[str, ...], title: str, left: str | None) -> None:
+    found = conv.survivors(raw_with(text, answers, title=title), answers[0], "Zed Zorro" if answers[0] != "1990" else "1850")
+    assert (left is None and found == []) or (left is not None and left in found)
+    skips = conv.Skips(Counter())
+    pool = {"who": ["Zed Zorro", "Mia Moon"], "year": ["1850", "1700"], "count": [], "where": []}
+    picked = conv.try_pick(raw_with(text, answers, title=title, question="when was it" if answers[0] == "1990" else "who won contest number 1"), [], pool, 7, skips)
+    assert (picked is None) == (left is not None)
+    assert (skips.counts == Counter({"part of the original survives in the gold passage": 1})) == (left is not None)
+
+
+def picked(text: str, original: str, replacement: str, question: str, title: str = "Other") -> conv.Picked:
+    return conv.Picked(conv.Raw(9, question, (original,), (title, text), raw(9).negatives), original, replacement, "r", "who")
+
+
+def test_a_replacement_never_lands_in_another_replaced_gold_a_question_or_a_title() -> None:
+    pool = {"who": ["Zed Zorro", "Mia Moon"], "year": [], "count": [], "where": []}
+    mine = raw_with("Alice Adler won.", ("Alice Adler",))
+    pick = lambda taken: conv.choose_replacement(mine, "Alice Adler", "who", pool, taken, 7)
+    assert pick([]) is not None
+    for taken in (
+        picked("Bob Ray won and later Zed Zorro and Mia Moon sang.", "Bob Ray", "Cy Dunn", "who won it"),  # the candidate sits in another bundle gold: the text
+        picked("Bob Ray won.", "Bob Ray", "Cy Dunn", "who is Zed Zorro and who is Mia Moon"),  # in another question
+        picked("Bob Ray won.", "Bob Ray", "Cy Dunn", "who won it", title="Zed Zorro and Mia Moon"),  # in another gold's title
+        picked("Bob Ray won.", "Bob Ray", "Zed Zorro and Mia Moon", "who won it"),  # in another replacement; that replacement is also written into the passage
+    ):
+        assert pick([taken]) is None
+    after_replacement = picked("Bob Ray won.", "Bob Ray", "Zed Zorro", "who won it")  # the replaced text holds Zed Zorro, not the original: only the replaced text counts
+    chosen = pick([after_replacement])
+    assert chosen is not None and chosen[0] == "Mia Moon"
+
+
+def test_a_later_question_whose_gold_holds_an_earlier_answer_in_its_title_is_skipped() -> None:
+    skips = conv.Skips(Counter())
+    taken = [picked("Bob Ray won.", "Bob Ray", "Cy Dunn", "who won it")]
+    pool = {"who": ["Zed Zorro"], "year": [], "count": [], "where": []}
+    assert conv.try_pick(raw_with("Alice Adler won.", ("Alice Adler",), title="Cy Dunn Hall"), taken, pool, 7, skips) is None
+    assert skips.counts == Counter({"answer conflicts with another gold passage or question of the bundle": 1})

@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from margin_bench.longctx import litm
-from margin_bench.longctx.common import ARMS
+from margin_bench.longctx.common import ARMS, rank_of
+from margin_bench.retrieval.arms_dense import Embedder
+from margin_bench.retrieval.models import ModelSpec
 
 
 def write(path: Path, questions: list[dict[str, object]]) -> None:
@@ -18,8 +20,9 @@ def write(path: Path, questions: list[dict[str, object]]) -> None:
             out.write(json.dumps(q) + "\n")
 
 
-def record(question: str, gold_at: int, tag: str) -> dict[str, object]:
-    ctxs = [{"id": str(i), "title": f"T{tag}{i}", "text": f"text {tag} {i}", "score": "1", "hasanswer": i == gold_at, "original_retrieval_index": i, "isgold": i == gold_at} for i in range(20)]
+def record(question: str, gold_at: int, tag: str, *, also_gold: int | None = None, gold_text: str | None = None) -> dict[str, object]:
+    ctxs = [{"id": str(i), "title": f"T{tag}{i}", "text": gold_text if gold_text is not None and i == gold_at else f"text {tag} {i}", "score": "1", "hasanswer": i == gold_at, "original_retrieval_index": i,
+             "isgold": i == gold_at or i == also_gold} for i in range(20)]
     return {"question": question, "answers": ["a"], "ctxs": ctxs}
 
 
@@ -32,8 +35,7 @@ def test_load_checks_the_gold_position(tmp_path: Path) -> None:
 
 
 def test_load_limit_and_two_golds_are_handled(tmp_path: Path) -> None:
-    bad = record("who?", 3, "a")
-    bad["ctxs"][5]["isgold"] = True  # type: ignore[index]
+    bad = record("who?", 3, "a", also_gold=5)
     write(tmp_path / "f.gz", [record("ok?", 3, "a"), bad])
     assert len(litm.load(tmp_path / "f.gz", 3, limit=1)) == 1
     with pytest.raises(ValueError):
@@ -63,12 +65,9 @@ def test_tables_report_each_position_and_the_spread() -> None:
 def test_pooled_finds_a_gold_passage_by_its_words(tmp_path: Path) -> None:
     from array import array
 
-    class Spec:
-        chunk_chars = 900
-        key = "fake"
-
-    class Embedder:
-        spec = Spec()
+    class FakeEmbedder(Embedder):
+        def __init__(self) -> None:  # no server, no cache
+            self.spec = ModelSpec("fake", "none", "embed", chunk_chars=900)
 
         def _v(self, text: str) -> array[float]:
             return array("f", (1.0, 0.0) if "zebra" in text else (0.0, 1.0))
@@ -81,12 +80,10 @@ def test_pooled_finds_a_gold_passage_by_its_words(tmp_path: Path) -> None:
 
     qs = []
     for n in range(3):
-        r = record(f"zebra question {n}", 0, f"x{n}")
-        r["ctxs"][0]["text"] = f"the zebra number {n} lives here"  # type: ignore[index]
-        qs.append(r)
+        qs.append(record(f"zebra question {n}", 0, f"x{n}", gold_text=f"the zebra number {n} lives here"))
     write(tmp_path / "f.gz", qs)
     items = litm.load(tmp_path / "f.gz", 0)
-    rows = litm.pooled({0: items}, Embedder(), progress=False)  # type: ignore[arg-type]
+    rows = litm.pooled({0: items}, FakeEmbedder(), progress=False)
     assert len(rows) == 3 and all(r["mode"] == "pooled" for r in rows)
-    fts_ranks = [r["rank"]["fts5"] for r in rows]  # type: ignore[index]
+    fts_ranks = [rank_of(r, "fts5") for r in rows]
     assert all(rank >= 1 for rank in fts_ranks)  # the word "zebra" and the number find the gold passage

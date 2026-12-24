@@ -4,6 +4,7 @@ path and `--version` text), the sha256 of the dataset file, and where LongMemEva
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
@@ -36,8 +37,25 @@ def llama_server_info(runner: Runner = run_version, which: Callable[[str], str |
     return {"path": portable(str(Path(found).resolve())), "version": runner([found, "--version"])}
 
 
+LITM_SOURCE = "github.com/nelson-liu/lost-in-the-middle (NaturalQuestions 20-document files, CC BY-SA 4.0), converted by margin_bench.longctx.convert_litm, counterfactual variant"
+
+
+def dataset_source(path: Path) -> str:
+    """Where the questions come from: a file written by `convert_litm` has a `side.json` beside it that says so; any other file is LongMemEval."""
+    side = path.parent / "side.json"
+    if side.is_file():
+        try:
+            data = json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return LME_SOURCE
+        settings = data.get("settings") if isinstance(data, dict) else None
+        if isinstance(settings, dict) and settings.get("variant") == "counterfactual":
+            return LITM_SOURCE
+    return LME_SOURCE
+
+
 def dataset_info(path: Path, cache: Path) -> dict[str, str]:
-    return {"file": path.name, "sha256": sha256_cached(path, cache), "source": LME_SOURCE}
+    return {"file": path.name, "sha256": sha256_cached(path, cache), "source": dataset_source(path)}
 
 
 def text_sha256(text: str) -> str:

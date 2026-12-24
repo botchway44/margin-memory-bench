@@ -8,8 +8,8 @@ What it writes (all outside git):
     questions.json   LongMemEval-shaped; the 10 questions of a bundle share one `feed_id` (one fed history, each asked on its own copy of the store)
     side.json        per question: the original answer, the REPLACEMENT (= the right answer), the rule, the depth slot; and the run settings. Never fed, never shown to the model.
 
-Counterfactual gold: in each question's gold passage the gold answer string is replaced, everywhere it occurs, by a different value of the same shape (all digits, a four-digit year, capitalised
-words, or other) drawn by a seeded rule from the gold answers of other questions. The right answer is then what the passage now says, which the model cannot know from training, so no
+Counterfactual gold: in each question's gold passage the gold answer string is replaced, everywhere it occurs, by a different value of the same type and size drawn by a seeded rule from the gold answers of other questions of that type. Only four question types are covered: when / what year (a four-digit year),
+how many (digits), who (2-3 capitalised alphabetic words) and where (1-2 of them); every other question is skipped. A question is also skipped when part of the original (another accepted answer, a word of it, a substring) would survive in the gold passage. The right answer is then what the passage now says, which the model cannot know from training, so no
 screening of "known" questions is needed. A question whose answer does not occur verbatim in its gold passage is skipped and counted.
 
 Bundle: the gold passages of 10 questions, at 10 different depths (a Latin square over the 10 depth slots), plus every question's 19 hard negatives, in a seeded shuffle. A negative that contains
@@ -78,15 +78,38 @@ def occurs(needle: str, text: str) -> bool:
     return pattern(needle).search(text) is not None
 
 
-def shape(answer: str) -> str:
-    if re.fullmatch(r"(1\d|20)\d\d", answer):
-        return "year"
-    if answer.isdigit():
-        return "digits"
-    words = answer.split()
-    if words and all(w[:1].isupper() for w in words):
-        return "capitalised"
-    return "other"
+_WH = re.compile(r"\b(what year|which year|how many|how much|whom|whose|who|when|where|what|which|how|why)\b", re.IGNORECASE)
+_YEAR = re.compile(r"(1\d|20)\d\d")
+STOPWORDS = frozenset(["the", "and", "from", "with", "that", "this", "were", "have", "into", "over", "upon", "than", "then", "when", "what", "where", "which", "their", "there", "about", "after", "before", "also", "been", "being", "only", "some", "such"])
+KINDS = ("year", "count", "who", "where")  # the only question types the variant covers: when / what year, how many, who, where
+
+
+def question_kind(question: str) -> str | None:
+    """The type of the question by its first interrogative: when and what year -> year; how many -> count; who -> who; where -> where; anything else None (not covered)."""
+    found = _WH.search(question)
+    word = found.group(1).lower() if found else ""
+    return {"what year": "year", "which year": "year", "when": "year", "how many": "count", "who": "who", "whom": "who", "where": "where"}.get(word)
+
+
+def words_of(answer: str) -> list[str]:
+    return answer.split()
+
+
+def fits(kind: str, answer: str) -> bool:
+    """May this answer stand in a question of this type? year: a four-digit year; count: digits only; who: 2-3 capitalised purely alphabetic words; where: 1-2 of them."""
+    if kind == "year":
+        return _YEAR.fullmatch(answer) is not None
+    if kind == "count":
+        return answer.isascii() and answer.isdigit()
+    words = words_of(answer)
+    if not all(w.isalpha() and w[:1].isupper() for w in words):
+        return False
+    return 2 <= len(words) <= 3 if kind == "who" else 1 <= len(words) <= 2
+
+
+def size(kind: str, answer: str) -> int:
+    """What 'about the same length' means: digits for a count, words for a name or place (a year has one size)."""
+    return len(answer) if kind == "count" else 1 if kind == "year" else len(words_of(answer))
 
 
 def gold_answer(raw: Raw) -> str | None:
@@ -107,29 +130,38 @@ class Picked:
     original: str
     replacement: str
     rule: str
+    kind: str
+
+    @property
+    def text(self) -> str:
+        """The question as asked."""
+        return self.raw.question
+
+    def replaced_gold(self) -> tuple[str, str]:
+        return self.raw.gold[0], replace_everywhere(self.raw.gold[1], self.original, self.replacement)
 
 
 def passage_text(passage: tuple[str, str]) -> str:
     return f"{passage[0]}\n{passage[1]}"
 
 
-def choose_replacement(raw: Raw, original: str, pool: dict[str, list[str]], taken: Sequence[Picked], seed: int) -> tuple[str, str] | None:
-    """A different value of the same shape, by a seeded draw from other questions' gold answers. Never equal to (or inside, or containing) the original, never occurring in any of the
-    question's own 20 passages or in the gold passage of a question already in the bundle, and never equal to another replacement."""
-    kind = shape(original)
-    candidates = [a for a in pool[kind] if a.casefold() != original.casefold()]
+def choose_replacement(raw: Raw, original: str, kind: str, pool: dict[str, list[str]], taken: Sequence[Picked], seed: int) -> tuple[str, str] | None:
+    """A different value of the same type and about the same size, by a seeded draw from the gold answers of other questions of that type. Never equal to, inside or containing the original; never
+    occurring in the question's own 20 passages, in the replaced gold passage (title and text) of a question already in the bundle, in any question text of the bundle, or in another replacement."""
+    candidates = [a for a in pool[kind] if a.casefold() != original.casefold() and abs(size(kind, a) - size(kind, original)) <= 1]
     random.Random(f"{seed}:{raw.index}").shuffle(candidates)
     own = [passage_text(raw.gold), *(passage_text(p) for p in raw.negatives)]
-    others = [passage_text(p.raw.gold) for p in taken]
+    others = [passage_text(p.replaced_gold()) for p in taken]
+    texts = [raw.question, *(p.text for p in taken)]
     for candidate in candidates[:TRIES]:
         low, orig = candidate.casefold(), original.casefold()
         if low in orig or orig in low:
             continue
-        if any(occurs(candidate, t) for t in own) or any(occurs(candidate, t) for t in others):
+        if any(occurs(candidate, t) for t in (*own, *others, *texts)):
             continue
-        if any(candidate.casefold() == p.replacement.casefold() for p in taken):
+        if any(low in p.replacement.casefold() or p.replacement.casefold() in low for p in taken):
             continue
-        return candidate, f"same shape ({kind}), drawn from the gold answers of other questions with seed {seed}"
+        return candidate, f"same type ({kind}) and size, drawn from the gold answers of other {kind} questions with seed {seed}"
     return None
 
 
@@ -146,17 +178,35 @@ class Skips:
 
 
 def eligible_pool(raws: list[Raw]) -> dict[str, list[str]]:
-    pool: dict[str, list[str]] = {"year": [], "digits": [], "capitalised": [], "other": []}
+    pool: dict[str, list[str]] = {k: [] for k in KINDS}
     seen: set[str] = set()
     for raw in raws:
-        answer = gold_answer(raw)
-        if answer is not None and len(answer) >= MIN_ANSWER_CHARS and answer.casefold() not in seen:
+        kind, answer = question_kind(raw.question), gold_answer(raw)
+        if kind is not None and answer is not None and len(answer) >= MIN_ANSWER_CHARS and fits(kind, answer) and answer.casefold() not in seen:
             seen.add(answer.casefold())
-            pool[shape(answer)].append(answer)
+            pool[kind].append(answer)
     return pool
 
 
+def survivors(raw: Raw, original: str, replacement: str) -> list[str]:
+    """What of the original is still in the replaced gold passage (title and text): another accepted answer, a word of the original of 4+ letters (not a stopword, not in the question, not part of the
+    replacement), or the original as a plain substring (which catches '1990s')."""
+    title, text = raw.gold[0], replace_everywhere(raw.gold[1], original, replacement)
+    both = f"{title}\n{text}"
+    left = [f"alias {a!r}" for a in raw.answers if a.casefold() != original.casefold() and occurs(a, both)]
+    for word in re.findall(r"\w+", original):
+        if len(word) >= 4 and word.lower() not in STOPWORDS and not occurs(word, raw.question) and not occurs(word, replacement) and occurs(word, both):
+            left.append(f"word {word!r}")
+    if original.casefold() in both.casefold():
+        left.append("the original as a substring")
+    return left
+
+
 def try_pick(raw: Raw, taken: list[Picked], pool: dict[str, list[str]], seed: int, skips: Skips) -> Picked | None:
+    kind = question_kind(raw.question)
+    if kind is None:
+        skips.note("question type not covered (only who / when / where / how many)")
+        return None
     answer = gold_answer(raw)
     if answer is None:
         skips.note("answer not verbatim in the gold passage")
@@ -164,21 +214,27 @@ def try_pick(raw: Raw, taken: list[Picked], pool: dict[str, list[str]], seed: in
     if len(answer) < MIN_ANSWER_CHARS:
         skips.note(f"answer shorter than {MIN_ANSWER_CHARS} characters")
         return None
+    if not fits(kind, answer):
+        skips.note(f"answer does not fit a {kind} question")
+        return None
     if occurs(answer, raw.gold[0]):
         skips.note("answer also in the gold passage title")
         return None
-    if any(occurs(answer, p.raw.gold[1]) or occurs(p.original, raw.gold[1]) or occurs(p.replacement, raw.gold[1]) or raw.gold == p.raw.gold or answer.casefold() == p.original.casefold() for p in taken):
-        skips.note("answer conflicts with another gold passage of the bundle")
-        return None
-    chosen = choose_replacement(raw, answer, pool, taken, seed)
+    mine = passage_text(raw.gold)
+    for p in taken:
+        theirs = passage_text(p.replaced_gold())
+        if raw.gold == p.raw.gold or answer.casefold() == p.original.casefold() or occurs(answer, theirs) or occurs(p.original, mine) or occurs(p.replacement, mine) or occurs(answer, p.text) or occurs(p.original, raw.question) or occurs(p.replacement, raw.question):
+            skips.note("answer conflicts with another gold passage or question of the bundle")
+            return None
+    chosen = choose_replacement(raw, answer, kind, pool, taken, seed)
     if chosen is None:
         skips.note("no usable replacement")
         return None
-    after = replace_everywhere(raw.gold[1], answer, chosen[0])
-    if occurs(answer, after):
-        skips.note("original answer survived the replacement")
+    left = survivors(raw, answer, chosen[0])
+    if left:
+        skips.note("part of the original survives in the gold passage")
         return None
-    return Picked(raw, answer, chosen[0], chosen[1])
+    return Picked(raw, answer, chosen[0], chosen[1], kind)
 
 
 def slot_order(bundle: int) -> list[int]:
@@ -256,7 +312,7 @@ def build_bundle(number: int, picked: list[Picked], seed: int) -> tuple[list[dic
         qid = f"{feed_id}-q{i + 1:02d}"
         questions.append({"question_id": qid, "feed_id": feed_id, "question_type": "nq", "question": text, "question_date": question_date, "answer": p.replacement,
                           "haystack_session_ids": ids, "haystack_dates": dates, "haystack_sessions": chats, "answer_session_ids": [ids[gold_session]]})
-        side.append({"question_id": qid, "bundle": feed_id, "nq_index": p.raw.index, "original_answer": p.original, "replacement": p.replacement, "rule": p.rule,
+        side.append({"question_id": qid, "bundle": feed_id, "nq_index": p.raw.index, "original_answer": p.original, "replacement": p.replacement, "rule": p.rule, "kind": p.kind,
                      "depth_slot": slot_order(number)[i], "gold_position": positions[i], "passages_in_bundle": total, "depth": round(positions[i] / max(total - 1, 1), 3)})
     chars = sum(len(passage_text(p)) for p in order)
     info: dict[str, object] = {"bundle": feed_id, "passages": total, "negatives_dropped_answer_inside": dropped, "negatives_repeated": repeated, "sessions": len(sessions), "tokens_estimate": est_tokens("x" * chars)}
