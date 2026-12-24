@@ -17,8 +17,8 @@ from pathlib import Path
 from margin_bench.retrieval.longmemeval import Question
 
 from . import arms as armsmod
+from . import buildinfo, paths
 from . import evidence as evidencemod
-from . import paths
 from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
 from .feedphase import FeedJob
 from .hybrid import Hybrid
@@ -41,6 +41,19 @@ def _snapshot(ctx: Context, cli: MarginCli, source: Path, copy: Path) -> CliRun:
     if run.exit_code != 0:
         raise FeedFailed(f"margin-cli snapshot exited {run.exit_code}: {run.stderr.strip()[-400:]}")
     return run
+
+
+_NOTED: set[tuple[str, str]] = set()  # (work folder, arm) pairs whose request fields are already in run.json: once per process is enough
+
+
+def note_request_fields(ctx: Context, arm: str, dump: Path) -> None:
+    """The effective thinking, reasoning and sampling fields the server was sent, read from the arm's first dumped request, into run.json's notes (not the hash: a request exists only after the run began)."""
+    token = (str(ctx.work), arm)
+    first = buildinfo.first_request(dump)
+    if token in _NOTED or first is None:
+        return
+    ctx.store.update_run(["notes", "request_fields", arm], buildinfo.request_fields(first))
+    _NOTED.add(token)
 
 
 def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, servers: Servers) -> Result:
@@ -90,6 +103,7 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
         ends = asked.of_kind("run_end")
         detail = f"; run_end: {json.dumps(ends[-1], sort_keys=True)[:400]}" if ends else f"; events: {[e.get('event') for e in asked.events][-8:]}"
         raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event") + detail, asked.exit_code, asked.stderr)
+    note_request_fields(ctx, arm, dump)
     result = _result(ctx, key, question, job, fed, arm, asked, snap, snapshot_sha, stack.argv, run_start, retrieval, dump)
     shutil.rmtree(scratch / "store", ignore_errors=True)
     ctx.store.write(key, result)

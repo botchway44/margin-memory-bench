@@ -19,12 +19,14 @@ from types import FrameType
 
 from margin_bench import margin
 from margin_bench.retrieval.longmemeval import Question, load
+from margin_bench.retrieval.models import MODELS
 
 from . import arms as armsmod
-from . import asktools, memcheck, paths, provenance
+from . import asktools, buildinfo, memcheck, paths, provenance
 from . import servers as serversmod
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
+from .hybrid import MODEL as HYBRID_MODEL
 from .hybrid import Embedding, start_embedding
 from .jsonx import as_list, as_str, get_int, get_str, parse_object
 from .phases import MemorySettings, RunState, run_ask_phase, run_feed_phase
@@ -69,6 +71,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
+
+
+def embedding_sha256() -> str:
+    """sha256 of the embedding model file the hybrid arms use ('absent' when it is not on this machine); in the config for every invocation, so the hash does not depend on the arms."""
+    model_file = MODELS[HYBRID_MODEL].path()
+    return serversmod.sha256_cached(model_file, serversmod.default_hash_cache()) if model_file.is_file() else "absent"
 
 
 def inside_repo(path: Path) -> bool:
@@ -153,8 +161,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **inputs}
+    build = {**buildinfo.bench_state(), **buildinfo.cli_build(args.cli, args.node)}  # in the hash: a resume on another benchmark commit, dirty tree, Margin build or Node is refused
+    if spec.kind == "real":
+        build["embedding_sha256"] = embedding_sha256()
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs}
     digest = store.check_config(config)
+    store.update_run(["notes", "machine"], buildinfo.machine_notes())  # not in the hash: a reboot or an update changes them and the run is still the same run
     store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],

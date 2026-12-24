@@ -148,3 +148,11 @@ def test_fetch_status_reads_the_store_route_over_http() -> None:
         server.shutdown()
         server.server_close()
     assert _Status.seen == ["/api/search/hybrid/status"] and got.queued_messages == 3
+
+
+def test_the_default_wait_for_the_index_is_ten_minutes_not_an_hour() -> None:
+    """A stuck worker must show up in minutes: indexing takes 20-30 s, and the slice lost two questions to 3600 s waits."""
+    import inspect
+
+    assert product.DEFAULT_TIMEOUT == 600.0
+    assert inspect.signature(product.wait_indexed).parameters["timeout"].default == 600.0
