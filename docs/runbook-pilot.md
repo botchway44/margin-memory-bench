@@ -2,7 +2,7 @@
 
 The pilot answers one question before the 50-hour full runs start: **does the whole chain work on a real model, and how long and how big is it?** It uses 3 questions, a real Qwen4 chat model, the small summary model and a judge. Plan: `docs/plans/longmemeval-adapter.md` (sections 2, 4, 5, 7 row S6, 8).
 
-How to read this page: **[checked]** = I ran it (most often with `--dry-run` or by reading the code). **[guess]** = an estimate the pilot replaces. **[not run]** = I could not run it, with the reason. Nothing in this file has been run against a real model.
+How to read this page: **[checked]** = I ran it (most often with `--dry-run` or by reading the code). **[guess]** = an estimate the pilot replaces. **[not run]** = I could not run it, with the reason. The 2026-12-23 prep run (section 10) ran the chain for real on the numbers it quotes; anything not marked there is still the original reading of the code.
 
 ## 1. What the pilot runs
 
@@ -39,16 +39,16 @@ Things the code does that differ from the plan, so the pilot reads them as they 
 - `servers.py` passes `--cache-ram 0` to BOTH servers (the plan's determinism flag) and an explicit `--jinja` to the chat server. The byte-identity check (section 6) still decides whether more is needed.
 - **Use Margin's own `llama-server` binary, first on the PATH** (`export PATH=$HOME/.local/share/llama.cpp/bin:$PATH`). The Homebrew build (12774) cannot load Qwen4: `unknown pre-tokenizer type: 'qwen4'` [measured 2026-12-18]. Margin's build reports `1.1.1-dev (build 1, commit c3e91d6)`. The run records the resolved path and the `--version` text of the `llama-server` it used in `run.json` and in every result file.
 - The first real start found that 8% of LongMemEval-S sessions open with an assistant message; `feed.py` now gives such a turn an empty user line before it (listed in `padded_turns`).
-- **Measured 2026-12-18: Qwen4 plus the gemma summary server at the same time ran out of GPU memory** (`Insufficient Memory ... kIOGPUCommandBufferCallbackErrorOutOfMemory`) on this 48 GB Mac with the owner's Qwen4 stopped and swap already 17 to 21 GB used; the chat server then answered every request with `Compute error`. The Qwen4 process alone was 18.6 GB resident. So the table below is a guess that was too low: do not start the pilot until this is solved (see the pilot notes).
+- **Measured 2026-12-18: Qwen4 plus the gemma summary server at the same time ran out of GPU memory** (`Insufficient Memory ... kIOGPUCommandBufferCallbackErrorOutOfMemory`) on this 48 GB Mac with the owner's Qwen4 stopped and swap already 17 to 21 GB used; the chat server then answered every request with `Compute error`. The Qwen4 process alone was 18.6 GB resident. The feed/ask split below fixes it (Qwen4 and gemma-on-the-GPU are never loaded together). Resident sizes seen since: Qwen4 12.7 GB (the owner's, on 8123), 18.6 GB (the first pilot try) and 22.8 GB (the owner's, 2026-12-23): they differ with the build, the KV cache and how much of the mapped file is touched, so read the measured peak in `run.json`, not these.
 - **Feed, then ask (owner, 2026-12-18).** Each window runs in two phases: FEED starts only the summary model (gemma, on the GPU), builds every store the window needs and stops it; ASK starts Qwen4 with the summary model on the CPU (`-ngl 0`) and asks from a snapshot copy of each fed store. Qwen4 and gemma-on-GPU are never loaded together, which removes the out-of-memory above. `--phase feed|ask|both` (default both) runs the pilot in two sittings; a crash between the phases resumes at ask without refeeding. Before each phase a pre-flight checks that phase's models against free memory, the GPU (models loaded on the GPU plus a KV estimate against the Metal wired limit, `iogpu.wired_limit_mb`, or 75% of RAM when it is 0), swap (refused only when above BOTH `--swap-limit-percent` and `--max-swap-used-gb`) and free disk (`--min-free-disk-gb`, default 50). `--skip-memcheck` skips the memory checks, `--skip-swapcheck` skips only swap (macOS gives swap back slowly), `--memory-margin-gb` tunes the margin. If `vm_stat` or `sysctl` cannot be read the run stops with a message. The window servers are stopped at the end of each phase, so several windows in one invocation no longer leave Qwen4 servers up.
 - The margin, hybrid and hybrid-product arms ask copies of the SAME fed store; floor and oracle have their own.
 - **`hybrid-product` arm (S6, C-445): needs a Margin with the store's hybrid search (S4) and the `margin-cli stack --embedding-url` pass-through (branch `feature/hybrid-search-wire-final` has both).** No proxy: the copy is started with `MARGIN_SEARCH=hybrid` and `--embedding-url <the bench's bge-small server>`, and `ask` waits (`product.wait_indexed`, `GET /api/search/hybrid/status`, queues empty and model ready on two polls in a row, default 3600 s) before the first question. Every other arm's stack gets `MARGIN_SEARCH=fts` written explicitly. The fed store is the shared one (fed with words only; the store queues every message and page anyway, so the copy backfills at its start). run.json `hybrid_product` and each result's `versions.retrieval` record the arm, `MARGIN_SEARCH`, the embedding file name and sha256, the embedding server version and the final status counts.
-- Background model jobs are off the way the plan says (2d): `run.py` starts the store without `--model`, so page summaries, tree upgrades and the pin observer cannot run. It does **not** use the `--background-jobs off` flag of Margin PR #914, so the pilot does not need that PR.
+- Background model jobs are off the way the plan says (2d): `run.py` starts the store without `--model`, so page summaries, tree upgrades and the pin observer cannot run. It ALSO passes `--background-jobs off` to every `margin-cli stack` (Margin PR #914, in the pinned commit): without it the store's pin observer waits 20 s for an idle chat model before every long user turn, and a 16K feed took about two hours instead of minutes [measured 2026-12-23].
 - The run records which `llama-server` ran (path and version) and the sha256 of EVERY model shard (Qwen4's three, gemma, bge-small) in `run.json` and in each result file's `versions`; a resume under a different build or model is refused by the configuration hash.
 
 ### Memory on a 48 GB Mac
 
-From the plan (section 8): the Mac has 48 GB, was already paging (24% free) and the owner's Qwen4 holds **12.7 GB resident** on 8123. The Qwen4 file is 32.9 GB; the model is mapped from disk, so a second server may share those pages **[not verified: the pilot measures it]**.
+The Mac has 48 GB and is often already paging; the owner's Qwen4 on 8123 held 12.7 GB resident (plan, section 8) and 22.8 GB on 2026-12-23. **The pilot is run with the owner's Qwen4 STOPPED** (the table's right-hand column); the left-hand column is kept only as the reason why. The Qwen4 file is 32.9 GB; the model is mapped from disk, so a second server may share those pages **[not verified: the pilot measures it]**.
 
 | | With the owner's Margin Qwen4 loaded | With it stopped |
 |---|---|---|
@@ -61,19 +61,19 @@ From the plan (section 8): the Mac has 48 GB, was already paging (24% free) and 
 
 The pilot first runs **with the owner's Qwen4 still loaded** only if the owner agrees (see the checklist); that is how the sharing question gets measured. If the Mac starts paging hard (see section 6, memory), stop, unload the owner's model yourself, and rerun.
 
-Disk: the work folder holds request dumps, logs, fed stores and store copies. At the last check the data volume had 88 GiB free (90% used) [checked: `df`]. The pilot needs a few GB [guess]; the pre-flight still wants 50 GB free so a full run cannot fill the disk. Check `df -h ~` before the run.
+Disk: the work folder holds request dumps, logs, fed stores and store copies. The data volume had 88 GiB free on 2026-12-18 and about 36 GiB on 2026-12-23 (96% used) [checked: `df`]. The pilot needs a few GB; the pre-flight wants 50 GB free by default, so on a nearly full disk pass `--min-free-disk-gb 10`. Check `df -h ~` before the run.
 
 ## 3. Before the run: the checklist (tick every line before saying "go")
 
 - [ ] **Margin's Qwen4 on 8123:** stopped (recommended) / left loaded (only for the sharing measurement). Say which: ______. The pilot never starts or stops it; the owner does.
-- [ ] Free disk at least 50 GB: `df -h ~` shows ______ (`run.py` also refuses below `--min-free-disk-gb`, default 50, where `--work` is).
+- [ ] Free disk at least `--min-free-disk-gb` (default 50, use 10 when the disk is nearly full): `df -h ~` shows ______ (`run.py` refuses below it, measured where `--work` is).
 - [ ] No other heavy job on the machine (a test suite, a build). The pilot is timed.
 - [ ] A Margin checkout at the **pinned commit** (section 4) with `margin-cli` built; its commit is written down: ______.
 - [ ] Node 24 on the PATH (`/opt/homebrew/opt/node@24/bin`); `uv` and `llama-server` found (`command -v`).
 - [ ] Model files present, with their checksums noted (the run records the sha256 of every shard in `run.json`: Qwen4's 3 shards, gemma, bge-small; hashing the 33 GB takes a few minutes the first time and is cached).
 - [ ] `~/margin-bench-data/longmemeval/longmemeval_s_cleaned.json` has sha256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442` (the subset file's `dataset_sha256`).
 - [ ] The three pilot ids are the ones to run (section 1).
-- [ ] The work folders `~/w/a`, `~/w/r1` and `~/w/r2` do not exist yet (outside any git checkout, and with a NEUTRAL path: `run.py` refuses a `--work` path holding margin, bench, lme, pilot, longmemeval, oracle, floor or hybrid, because the store writes its folder into the chat text the model reads).
+- [ ] The work folders `~/w/r1` and `~/w/r2` do not exist yet (outside any git checkout, and with a NEUTRAL path: `run.py` refuses a `--work` path holding margin, bench, lme, pilot, longmemeval, oracle, floor or hybrid, because the store writes its folder into the chat text the model reads).
 - [ ] The owner has read the "how to stop" paragraph (section 7).
 
 ## 4. Prepare the command line tool
@@ -83,13 +83,13 @@ Disk: the work folder holds request dumps, logs, fed stores and store copies. At
 ```bash
 export PATH=/opt/homebrew/opt/node@24/bin:$PATH
 git -C <the Margin clone> fetch origin
-git -C <the Margin clone> worktree add --detach "$HOME/margin-pilot-cli" origin/main
+git -C <the Margin clone> worktree add --detach "$HOME/margin-pilot-cli" "$(git -C <the Margin clone> rev-parse origin/main)"   # write this commit down: it is the pin
 cd "$HOME/margin-pilot-cli/ui/apps/margin-cli"
 (cd ../../lib/harness && npm ci) && (cd ../../lib/agent-core && npm ci) && npm ci
 npm run build:all
 ```
 
-`origin/main` already holds #910 (S5: `--workspace`, `stack --data-dir`, `snapshot`), which Mode 2 uses. `npm run check` (which builds both libraries and type-checks) ran clean on a fresh checkout of the same code [checked]; **`npm run build:all` itself I did not run [not run]**. After the build, `ls dist/bin.js` must exist.
+`origin/main` is a moving branch, not a pin: resolve it once to a commit (above), check out that commit detached, and use only that checkout for every run. At the pinned commit `origin/main` already holds #910 (S5: `--workspace`, `stack --data-dir`, `snapshot`), which Mode 2 uses. `npm run check` (which builds both libraries and type-checks) ran clean on a fresh checkout of the same code [checked]; `npm run build:all` ran clean on the 2026-12-23 pin (section 10). After the build, `ls dist/bin.js` must exist.
 
 Environment for every command below:
 
@@ -104,24 +104,26 @@ cd <this repo>
 
 ## 5. The commands
 
-`run.py` has no repeat flag; the second repeat is the same commands run again in a fresh work folder, and the two are compared (section 6). **Both repeats use the SAME neutral path** (`~/w/a`): the model reads that path, so only the same path gives byte-identical requests. Finish repeat 1, `mv ~/w/a ~/w/r1`, run repeat 2 at `~/w/a`, then `mv ~/w/a ~/w/r2`. (If you must use two different paths, `compare_repeats` also reports the request hashes after the work path is normalised.) Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
+`run.py` has no repeat flag; the second repeat is the same commands run again in a fresh work folder, and the two are compared (section 6). The two repeats run in two work folders, `--work ~/w/r1` and `--work ~/w/r2` (neutral names, outside every repo, and the later steps name them directly: no `mv`). The model can read its work path, so the raw request hashes of the two repeats differ by that path; `compare_repeats` also reports the hashes after the path is normalised, and that is the number to read. (If you want raw byte-identity, run both repeats at one path and `mv` it between them; the pilot did not.) Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
 
 Repeat 1 (for repeat 2 run the same block again, after the `mv` above, and add `--order reverse` to every command: repeat 2 runs the questions last to first):
 
 ```bash
-export WORK="$HOME/w/a"
+export WORK="$HOME/w/r1"   # repeat 2: "$HOME/w/r2"
+# the flags this Mac needs (see section 2): Margin's llama-server first on the PATH, the real servers, swap is stale after a heavy night, a nearly full disk
+FLAGS="--servers real --skip-swapcheck --min-free-disk-gb 10 --background-jobs off --s5"   # add --skip-memcheck to the 64K group only if iogpu.wired_limit_mb is 0 and free memory is plausible
 
 # Group A: Mode 1, 16K
 uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
-  --mode 1 --window 16384 --arm margin --arm floor --background-jobs off --s5   # add --phase feed, then --phase ask, for two sittings
+  --mode 1 --window 16384 --arm margin --arm floor $FLAGS   # add --phase feed, then --phase ask, for two sittings
 
 # Group B: Mode 1, 64K, with the hybrid arm
 uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
-  --mode 1 --window 65536 --arm margin --arm hybrid --arm floor --arm oracle --background-jobs off --s5
+  --mode 1 --window 65536 --arm margin --arm hybrid --arm floor --arm oracle $FLAGS
 
 # Group C: Mode 2, 32K
 uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
-  --mode 2 --window 32768 --arm margin --background-jobs off --s5
+  --mode 2 --window 32768 --arm margin $FLAGS
 ```
 
 Add `--dry-run` to any of them first: it lists what would run and starts nothing [checked: the three give 6, 12 and 3 runs, 0 finished]. A killed run is started again with the same command; finished result files are skipped.
@@ -142,7 +144,7 @@ uv run python -m margin_bench.e2e.judge_run --work "$WORK" --questions "$LME" --
 kill "$JPID"          # that PID only
 ```
 
-(Do it for each repeat before moving its folder.) `judge_run` refuses a URL on a live port (exit 4) [checked by reading the code]. Verdicts go to `<WORK>/judged/...`; the MODEL gives every label (the pre-check is stored beside it as a cross-check, and its disagreements are listed in the report); an unusable reply is an `error` verdict that is counted and left out (`--retry-errors` asks it again). Tables, if wanted: `uv run python -m margin_bench.e2e.report --work "$WORK" --out "$WORK/report"`.
+(Run it once per repeat, with `WORK` set to `~/w/r1` and then `~/w/r2`. The judge is the SAME Qwen4 model that answered, so it grades its own answers: hand-check a sample, see section 6.) `judge_run` refuses a URL on a live port (exit 4) [checked by reading the code]. Verdicts go to `<WORK>/judged/...`; the MODEL gives every label (the pre-check is stored beside it as a cross-check, and its disagreements are listed in the report); an unusable reply is an `error` verdict that is counted and left out (`--retry-errors` asks it again). Tables, if wanted: `uv run python -m margin_bench.e2e.report --work "$WORK" --out "$WORK/report"`.
 
 ## 6. What to measure, and where to read it
 
@@ -189,3 +191,11 @@ The pilot ends with plan section 8 rewritten using these numbers (plan, row S6).
 - That `llama-server` applies `--temp 0` and `--seed` to requests that carry no sampling fields (plan: not verified); that the second Qwen4 process shares pages with the owner's; the memory table (guesses).
 - That two work folders are byte-comparable: the run id and wall-clock fields differ by design (the plan compares `answer` and `request_hashes`).
 - The feed and ask phases, the snapshot, the memory pre-flight and the sampler were tested offline against a fake margin-cli only; `margin-cli snapshot` and `stack --data-dir --keep` have not run for real here.
+
+## 10. What the 2026-12-23 prep run measured
+
+Pinned Margin commit `41129b56723d04f522834da906abb40e6447c2dc` (detached checkout, `npm ci` and `npm run build:all` clean). Offline suite 474 passed, 11 skipped; gated `LME_E2E_STACK=1 tests/e2e/test_stack.py` 6 passed.
+
+- **Confinement** (`tests/e2e/test_confinement.py`, gated): with the scripted model, `read_file`, `grep_search` and `file_glob_search` on paths outside the chat's folder (an absolute path, the dataset path, `~/...`, a `../` chain, the home folder, `/`) are all refused by margin-cli ("outside the chat's folder needs approvals, which this headless run does not have", or "is the owner's live Margin data") and never reach the model server; a path inside the chat's folder does. The chat and summary servers now run in an empty folder (`servers-<W>/server-cwd`), not in this package.
+- **Feed speed**: 16K, question `19b5f2b3` (43 sessions, 486 turns), margin arm, 20 summaries: **15 min 16 s** for the feed, about 45 s per summary (the plan guessed 1 minute). Before `--background-jobs off` was passed to the stack the same feed was on course for about two hours (pin observer: 20 s wait per long user turn).
+- **Ask-phase memory pre-flight**: refused on this Mac ("need 38.2 GB ... only 21.6 GB is free or reclaimable") because browsers and chat apps held the RAM; `--skip-memcheck` was not used for the 16K group. Close big apps (or have the owner approve the skip) before the ask phase; the check counts the whole 33 GB Qwen4 file although it is mapped from disk.
