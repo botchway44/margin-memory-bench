@@ -38,6 +38,7 @@ def llama_server_info(runner: Runner = run_version, which: Callable[[str], str |
 
 
 LITM_SOURCE = "github.com/nelson-liu/lost-in-the-middle (NaturalQuestions 20-document files, CC BY-SA 4.0), converted by margin_bench.longctx.convert_litm, counterfactual variant"
+RULER_SOURCE = "github.com/NVIDIA/RULER (qa_2 over HotpotQA dev, CC BY-SA 4.0, and vt, synthetic; Apache-2.0), converted by margin_bench.longctx.convert_ruler"
 
 
 def dataset_source(path: Path) -> str:
@@ -51,6 +52,8 @@ def dataset_source(path: Path) -> str:
         settings = data.get("settings") if isinstance(data, dict) else None
         if isinstance(settings, dict) and settings.get("variant") == "counterfactual":
             return LITM_SOURCE
+        if isinstance(settings, dict) and settings.get("variant") == "ruler":
+            return RULER_SOURCE
     return LME_SOURCE
 
 

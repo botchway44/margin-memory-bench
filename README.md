@@ -78,6 +78,24 @@ A bundle is about 30-35K estimated tokens, so 16K is the main margin-vs-floor ce
 
 `score` is the paper's `best_subspan_em` (the normalised right answer occurs in the normalised response, `<think>` blocks cut out first); a stricter whole-word variant is written next to it (`strict`). Answers over 40 words, refusals, and answers that contain the ORIGINAL answer (`said_original`, from `side.json`) are flagged for a hand check. `--questions` is required and must be outside the work folder. `side.json` (original answer, replacement, depth of every question) stays with the converted data and is never shown to the model.
 
+## RULER (qa_2 and vt) on Margin
+
+What it measures: the same question as the Lost in the Middle variant for two tasks of RULER (Hsieh et al. 2024, NVIDIA, code Apache-2.0): can Margin's memory (summaries, notebook, search) find the evidence in a chat history that does not fit the window? `qa_2` is multi-hop question answering over HotpotQA paragraphs (CC BY-SA 4.0; two gold paragraphs among distractors); `vt` is variable tracking, fully synthetic and seeded (a value, then `VAR B = VAR A` hops, hidden among filler sentences; the answer is every variable holding the value). The needle-in-a-haystack tasks are not used (they need the Paul Graham essays, which are copyrighted and are not fetched).
+
+Data: `hotpotqa.json` (the HotpotQA dev distractor file) stays OUTSIDE git; `vt` needs no data. The converter writes `questions.json` (LongMemEval-shaped, the 10 questions of a bundle share one fed history, the `answer` field is empty) and `side.json` (the accepted answers, the metric, depth slot and positions, the settings and the RULER source pin) outside git.
+
+```
+python -m margin_bench.longctx.convert_ruler --data <folder with hotpotqa.json> --out <folder outside git> --qa-bundles 4 --vt-bundles 4 --tokens 14000 --seed 7
+python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 16384 --arm margin --arm floor
+python -m margin_bench.e2e.score --work <neutral folder> --questions <out>/questions.json
+```
+
+Bundle: 10 questions at 10 gold depths (a Latin square over the depth slots; for qa_2 the first supporting paragraph sits at the slot and the second at a random other place; for vt the chain's first line sits at the slot and its hops follow it, in order), fed one unit per user turn (a paragraph, or ten filler lines), the assistant says `Noted.`. `--tokens` is the target feed size in estimated tokens (characters / 3.5): about 14K, so a 16K window compacts a little. A qa_2 bundle is the 10 questions' paragraphs, thinned at random when over the target and padded with paragraphs of other questions when under it. Questions with a yes/no or very short answer, an answer outside both gold paragraphs, or a gold paragraph another question of the bundle also uses are skipped and counted.
+
+Scoring is RULER's own, ported from `scripts/eval/synthetic/constants.py`: `string_match_part` for qa_2 (an accepted answer occurs in the response, lower-cased substring, no normalisation) and `string_match_all` for vt (the fraction of the variable names that occur); `<think>` blocks are cut out first. `official` in a verdict is a full score; `score` is the value RULER reports (vt: the fraction); `strict` wants whole words. The right answers are read from `side.json` only.
+
+Source pin: the task templates and metrics were read from [NVIDIA/RULER](https://github.com/NVIDIA/RULER) at commit `db43f92ff634bbce1c33d1fb15858aec4bba509a`; the sha256 of each file read is in `margin_bench.longctx.ruler_common.RULER_FILES` and in every `side.json`. Wording changes, all because the text is read from a chat history rather than sitting in the prompt: "given documents" becomes "the documents you were given earlier"; the `Answer:` prefix and the "{num_v} variables are assigned" prefix are not given (the latter would reveal the chain length); the vt question asks for variable names separated by commas; documents are not numbered. RULER's tokenizer-based length search is replaced by the character estimate above.
+
 ## Layout
 
 | Path | What |

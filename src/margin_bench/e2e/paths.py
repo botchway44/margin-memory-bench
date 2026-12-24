@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .redact import portable
 
-REVEALING = ("margin", "bench", "lme", "pilot", "longmemeval", "oracle", "floor", "hybrid", "litm", "lost", "middle", "bundle", "counterfactual", "gold", "distractor")
+REVEALING = ("margin", "bench", "lme", "pilot", "longmemeval", "oracle", "floor", "hybrid", "litm", "lost", "middle", "bundle", "counterfactual", "gold", "distractor", "ruler", "vt", "variable", "hotpot", "qa2", "filler")
 
 
 def revealing_words(path: Path) -> list[str]:
