@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import string
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -29,6 +30,7 @@ LONG_ANSWER_WORDS = 40
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _OPEN_THINK = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)  # a block that was never closed (the answer was cut off inside the thinking)
 _PUNCT = frozenset(string.punctuation)
+_POSSESSIVE = re.compile(r"['\u2019]s\b")
 _ARTICLES = re.compile(r"\b(a|an|the)\b", re.IGNORECASE)
 _REFUSAL = re.compile(
     r"(i (do not|don't|dont) know|no idea|unknown|cannot be determined|can't be determined|can not be determined|i'm not sure|i am not sure|i cannot|i can't|i couldn't|i could not|not mentioned|no (information|record|mention)|unable to (find|determine|answer)"
@@ -56,14 +58,14 @@ def best_subspan_em(response: str, right: str) -> bool:
 
 def whole_word_em(response: str, right: str) -> bool:
     """The strict variant: the normalised right answer occurs in the normalised response as whole words (not inside a longer word or number)."""
-    gold = normalise(right)
-    return bool(gold) and re.search(r"(?<!\w)" + re.escape(gold) + r"(?!\w)", normalise(strip_think(response))) is not None
+    gold, said = normalise(_POSSESSIVE.sub("", right)), normalise(_POSSESSIVE.sub("", strip_think(response)))  # "Rutherford's" counts as "Rutherford"; `best_subspan_em` is untouched
+    return bool(gold) and re.search(r"(?<!\w)" + re.escape(gold) + r"(?!\w)", said) is not None
 
 
 def flags_of(response: str, original: str = "") -> list[str]:
     text = strip_think(response)
     out: list[str] = []
-    if original and best_subspan_em(response, original):
+    if original and whole_word_em(response, original):
         out.append("said_original")  # the model answered from what it knows, not from the passage
     if len(text.split()) > LONG_ANSWER_WORDS:
         out.append(f"over {LONG_ANSWER_WORDS} words")
@@ -125,6 +127,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(f"--questions {args.questions} is inside --work: keep the right answers outside the work folder")
     side = args.side or args.questions.parent / "side.json"
     originals = originals_from(side) if side.is_file() else {}
+    if not side.is_file():
+        print(f"warning: {side} not found: the said_original flag can never be raised", file=sys.stderr)
     written, flagged = score_work(args.work, {q.id: q for q in load(args.questions)}, originals)
     print(f"{written} verdict(s) written; flagged for a hand check: " + (", ".join(f"{k} {v}" for k, v in sorted(flagged.items())) or "none"))
     return 0
