@@ -157,7 +157,7 @@ def test_a_real_run_with_unreadable_memory_exits_with_the_message(tmp_path: Path
     monkeypatch.setattr(memcheck, "read_memory", unreadable)
     with pytest.raises(SystemExit, match="vm_stat"):
         run.main(["--cli", "x", "--work", str(tmp_path / "w"), "--questions", str(TINY), "--ids", "q1", "--mode", "1", "--window", "4096", "--servers", "real", "--qwen", str(chat),
-                  "--summary-model", str(summary), "--allow-revealing-path"])
+                  "--summary-model", str(summary), "--allow-revealing-path", "--min-free-disk-gb", "0"])
 
 
 def test_the_new_flags_exist(tmp_path: Path) -> None:

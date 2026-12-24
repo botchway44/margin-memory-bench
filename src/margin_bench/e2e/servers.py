@@ -76,8 +76,15 @@ def fake_argv(port: int, window: int, script: Path, log: Path) -> list[str]:
     return [sys.executable, "-m", "margin_bench.e2e.fake_llama", "--port", str(port), "--ctx", str(window), "--script", str(script), "--log", str(log)]
 
 
-def _start(procs: ProcessManager, name: str, argv: list[str], port: int, timeout: float) -> Managed:
-    child = procs.start(name, argv, cwd=HERE)
+def scratch_cwd(log_dir: Path) -> Path:
+    """An EMPTY folder (next to the server logs) for a real model server to run in: the chat server's file tools resolve relative paths from its working folder, so it must never be this package."""
+    folder = log_dir / "server-cwd"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _start(procs: ProcessManager, name: str, argv: list[str], port: int, timeout: float, cwd: Path = HERE) -> Managed:
+    child = procs.start(name, argv, cwd=cwd)
     wait_http(f"http://127.0.0.1:{port}/health", timeout, child.alive)
     return child
 
@@ -102,7 +109,7 @@ def start_summary_server(procs: ProcessManager, spec: ServerSpec, ngl: int, log_
     elif spec.kind == "real":
         if not spec.summary_model.is_file():
             raise FileNotFoundError(f"model file not found: {spec.summary_model}")
-        child = _start(procs, f"summary-{port}", real_summary_argv(spec.summary_model, port, ngl), port, 600)
+        child = _start(procs, f"summary-{port}", real_summary_argv(spec.summary_model, port, ngl), port, 600, scratch_cwd(log_dir))
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
     return Server(f"http://127.0.0.1:{port}", child.pid, child)
@@ -119,7 +126,7 @@ def start_chat_server(procs: ProcessManager, spec: ServerSpec, window: int, log_
     elif spec.kind == "real":
         if not spec.qwen.is_file():
             raise FileNotFoundError(f"model file not found: {spec.qwen}")
-        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window, spec.chat_tools), port, 900)
+        child = _start(procs, f"chat-{port}", real_chat_argv(spec.qwen, port, window, spec.chat_tools), port, 900, scratch_cwd(log_dir))
     else:
         raise ValueError(f"server kind must be fake or real, got {spec.kind!r}")
     return Server(f"http://127.0.0.1:{port}", child.pid, child)

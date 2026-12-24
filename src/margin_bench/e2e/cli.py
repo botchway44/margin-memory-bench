@@ -102,7 +102,9 @@ class MarginCli:
 
     def start_stack(self, summary_url: str, model_url: str | None, repo: Path | None = None, extra: Sequence[str] = ()) -> StackHandle:
         """`margin-cli stack`: a throwaway store on a free port; its first stdout line is the `info` event with the URL. Stopped by PID (SIGTERM makes it clean up)."""
-        args = ["stack", "--summary-url", summary_url, *extra]
+        # `--background-jobs off`: the store skips page summaries, tree upgrades and the pin observer. Without it the pin observer waits 20 s for an idle chat model before
+        # every long user turn (a quiet store with no chat model is never idle), which made one 16K feed take about two hours. The code-rule pins and the embedding backfill are unchanged.
+        args = ["stack", "--summary-url", summary_url, "--background-jobs", "off", *extra]
         if model_url:
             args += ["--model", model_url]
         if repo is not None:
