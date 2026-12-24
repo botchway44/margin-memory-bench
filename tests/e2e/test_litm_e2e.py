@@ -471,3 +471,9 @@ def test_strict_accepts_a_possessive_and_the_papers_metric_is_unchanged() -> Non
     assert not score.whole_word_em("Rutherfordian", "Rutherford")
     assert score.normalise("Rutherford's") == "rutherfords"  # official: exactly the paper's normalisation (punctuation removed), a substring match
     assert score.best_subspan_em("Rutherford's", "Rutherford") and score.best_subspan_em("Rutherfordian", "Rutherford")
+
+
+def test_a_refusal_phrase_must_be_whole_words() -> None:
+    assert score.flags_of("Mirabi cannot drink milk") == []  # an invented name ending in "i" before "cannot"
+    assert score.flags_of("Unknowns of the plot") == [] and score.flags_of("It is unknown.") == ["refusal"]
+    assert score.flags_of("Well, I cannot say.") == ["refusal"]

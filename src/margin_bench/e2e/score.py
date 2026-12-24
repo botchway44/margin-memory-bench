@@ -37,8 +37,8 @@ _PUNCT = frozenset(string.punctuation)
 _POSSESSIVE = re.compile(r"['\u2019]s\b")
 _ARTICLES = re.compile(r"\b(a|an|the)\b", re.IGNORECASE)
 _REFUSAL = re.compile(
-    r"(i (do not|don't|dont) know|no idea|unknown|cannot be determined|can't be determined|can not be determined|i'm not sure|i am not sure|i cannot|i can't|i couldn't|i could not|not mentioned|no (information|record|mention)|unable to (find|determine|answer)"
-    r"|doesn't (say|mention|specify)|does not (say|mention|specify)|not (specified|provided|stated|available)|there is no|i have no)",
+    r"(?<!\w)(i (do not|don't|dont) know|no idea|unknown|cannot be determined|can't be determined|can not be determined|i'm not sure|i am not sure|i cannot|i can't|i couldn't|i could not|not mentioned|no (information|record|mention)|unable to (find|determine|answer)"
+    r"|doesn't (say|mention|specify)|does not (say|mention|specify)|not (specified|provided|stated|available)|there is no|i have no)(?!\w)",  # whole words only: a name ending in "i" before "cannot", or "unknown" inside a longer word, is no refusal
     re.IGNORECASE,
 )
 
