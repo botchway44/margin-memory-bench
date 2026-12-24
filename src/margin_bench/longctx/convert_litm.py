@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import gzip
+import hashlib
 import json
 import random
 import re
@@ -455,16 +456,44 @@ def convert(raws: list[Raw], bundles: int, seed: int, rules: Rules = Rules()) ->
     return Converted(questions, side, infos, dict(skips.counts), cursor)
 
 
+def main_original(args: argparse.Namespace) -> int:
+    from . import litm_original as orig
+
+    if inside_git(args.out):
+        raise SystemExit(f"--out {args.out} is inside a git checkout: the converted data stays outside the repo")
+    entries, skipped = orig.load_entries(args.data)
+    chosen = orig.sample(entries, args.sample, args.seed) if args.form == "single" else entries
+    questions, side, info = orig.single_form(chosen) if args.form == "single" else orig.bundle_form(chosen, args.bundles, args.seed)
+    sums = {orig.FILE.format(p=pos): hashlib.sha256((args.data / orig.FILE.format(p=pos)).read_bytes()).hexdigest() for pos in orig.POSITIONS}
+    sums[orig.ORACLE_FILE] = hashlib.sha256((args.data / orig.ORACLE_FILE).read_bytes()).hexdigest()
+    settings = {"variant": "original", "form": args.form, "seed": args.seed, "sample": args.sample if args.form == "single" else None, "bundles": args.bundles if args.form == "bundle" else None,
+                "positions": list(orig.POSITIONS), "question_suffix": SUFFIX, "session_turns": SESSION_TURNS, "data_sha256": sums, "paper": orig.pin()}
+    report: dict[str, object] = {"usable_questions": len(entries), "skipped": dict(skipped), "skipped_total": sum(skipped.values()), "selected_questions": len(chosen), **info}
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "questions.json").write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
+    (args.out / "side.json").write_text(json.dumps({"settings": settings, "report": report, "questions": side}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"original variant, form {args.form}: {len(entries)} usable questions, {sum(skipped.values())} skipped, {len(chosen)} sampled, {len(questions)} feeds/questions written")
+    for why, count in sorted(skipped.items()):
+        print(f"  skipped {count}: {why}")
+    print(f"  {json.dumps(info)}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="margin_bench.longctx.convert_litm", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", type=Path, required=True, help="the lost-in-the-middle data folder (holds qa_data/), kept outside git")
     p.add_argument("--out", type=Path, required=True, help="output folder; refused inside a git checkout")
-    p.add_argument("--bundles", type=int, default=4, help="bundles of 10 questions (default 4 = 40 questions)")
+    p.add_argument("--variant", choices=("original", "counterfactual"), default="original", help="original (default, the main experiment): the paper's data unchanged; counterfactual: the gold answer replaced inside the gold passage")
+    p.add_argument("--form", choices=("single", "bundle"), default="single", help="original variant only. single: each (question, gold position) is its own feed of the 20 documents; bundle: 10 questions share one feed of about 200 passages")
+    p.add_argument("--sample", type=int, default=300, help="original variant: questions drawn (seeded) from the 2,655; each is used at all 5 gold positions in the single form")
+    p.add_argument("--bundles", type=int, default=4, help="bundles of 10 questions (default 4 = 40 questions); the bundle form of the original variant and the counterfactual variant")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--quota", default=",".join(f"{k}={v}" for k, v in DEFAULT_QUOTA.items()), help="questions of each type per bundle, e.g. who=4,year=4,where=2 (must add up to 10)")
     p.add_argument("--list", action="store_true", help="print every selected question (original -> replacement | question | the sentence around the replacement), not 8")
     p.add_argument("--exclude-answers", type=Path, help="a text file, one answer per line (original or replacement, any case): a question with such an original is skipped, such a value is never used as a replacement")
     args = p.parse_args(argv)
+    if args.variant == "original":
+        return main_original(args)
     quota = {k: int(v) for k, v in (item.split("=") for item in args.quota.split(",") if item)}
     if sum(quota.values()) != BUNDLE or not set(quota) <= set(KINDS):
         raise SystemExit(f"--quota must name question types of {KINDS} and add up to {BUNDLE}, got {quota}")

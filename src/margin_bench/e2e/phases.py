@@ -141,6 +141,6 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
 
 
 def _ask_one(ctx: Context, key: Key, question: Question, arm: str, servers: Servers, job: FeedJob | None, fed: dict[str, object] | None) -> Result | None:
-    if arm == "paper-oracle" or job is None or fed is None:
-        return guarded(ctx, key, lambda: paper.run_question(ctx, question, key.window, servers))
+    if arm in paper.PAPER_ARMS or job is None or fed is None:
+        return guarded(ctx, key, lambda: paper.run_question(ctx, question, key.window, servers, arm))
     return guarded(ctx, key, lambda: ask_arm(ctx, job, fed, arm, servers))

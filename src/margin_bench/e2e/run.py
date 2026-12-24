@@ -1,7 +1,7 @@
 """`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
 
     python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
-        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle|paper-closedbook|paper-full --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
 
 `--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
 """
@@ -66,6 +66,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question AND arm order (reverse: last question first, hybrid before margin); repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--chat-tools", default=",".join(asktools.DEFAULT), help="the chat model's llama-server tools in the ask phase (default: the plan's three read-only file tools; 'none' offers no file tool). A write or shell tool is refused")
+    p.add_argument("--paper-max-tokens", type=int, default=None, help="answer limit of the paper-style arms (default: the Lost in the Middle paper's 100, 4096 for LongMemEval); a thinking model needs more than 100")
     p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
@@ -153,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spec.kind != "real" and args.script:
         models["script"] = args.script.name
     commit = cli_commit(args.cli)
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **inputs}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **inputs, **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {})}
     digest = store.check_config(config)
     store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
     repo = args.repo or (Path(os.environ[margin.REPO_ENV]) if os.environ.get(margin.REPO_ENV) else None)
@@ -167,7 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if embedding is not None and PRODUCT_ARM in arms:
             store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
                                                   "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
-        ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
+        ctx = Context(MarginCli(args.cli, procs, args.node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding, args.paper_max_tokens)
         sampler, state = Sampler(store), RunState(dropped=gone)
         for window in args.window:
             log_dir = args.work / "logs" / run_id / f"servers-{window}"

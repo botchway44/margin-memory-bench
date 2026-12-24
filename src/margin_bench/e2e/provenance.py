@@ -40,6 +40,9 @@ def llama_server_info(runner: Runner = run_version, which: Callable[[str], str |
 LITM_SOURCE = "github.com/nelson-liu/lost-in-the-middle (NaturalQuestions 20-document files, CC BY-SA 4.0), converted by margin_bench.longctx.convert_litm, counterfactual variant"
 
 
+LITM_ORIGINAL_SOURCE = "github.com/nelson-liu/lost-in-the-middle (NaturalQuestions 20-document files, CC BY-SA 4.0), original data and answers unchanged, converted by margin_bench.longctx.convert_litm"
+
+
 def dataset_source(path: Path) -> str:
     """Where the questions come from: a file written by `convert_litm` has a `side.json` beside it that says so; any other file is LongMemEval."""
     side = path.parent / "side.json"
@@ -49,6 +52,8 @@ def dataset_source(path: Path) -> str:
         except (OSError, ValueError):
             return LME_SOURCE
         settings = data.get("settings") if isinstance(data, dict) else None
+        if isinstance(settings, dict) and settings.get("variant") == "original":
+            return LITM_ORIGINAL_SOURCE
         if isinstance(settings, dict) and settings.get("variant") == "counterfactual":
             return LITM_SOURCE
     return LME_SOURCE

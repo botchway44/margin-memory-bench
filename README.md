@@ -60,7 +60,31 @@ python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder outside 
 
 followed by `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses a `--work` folder inside a git checkout or whose path hints at the benchmark (the model reads that path), so use something like `~/w/a`. Plan: [`docs/plans/longmemeval-adapter.md`](docs/plans/longmemeval-adapter.md).
 
-## Lost in the Middle on Margin: counterfactual variant
+## Lost in the Middle on Margin: original variant (the main experiment)
+
+This is the paper's data in its original form: the original questions, ALL accepted answers (the alias list), the original 20 passages in the original order with the gold at the file's position (0, 4, 9, 14 or 19), distractors that contain the answer included (the paper tolerates them). Nothing is replaced, screened or filtered by what the model might know; a question is skipped only when a file has no usable record (counted). Data: the 20-document NaturalQuestions files of [Lost in the Middle](https://github.com/nelson-liu/lost-in-the-middle) (Liu et al. 2023, code MIT, data CC BY-SA 4.0 derived from NaturalQuestions, Kwiatkowski et al. 2019, CC BY-SA 3.0); it stays OUTSIDE git, and so do the converted files.
+
+```
+python -m margin_bench.longctx.convert_litm --data <lost-in-the-middle folder> --out <folder outside git> --sample 300 --seed 7          # form single (default)
+python -m margin_bench.longctx.convert_litm --data <...> --out <another folder outside git> --form bundle --bundles 4                      # form bundle (optional)
+python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 16384 \
+  --arm margin --arm floor --arm paper-closedbook --arm paper-oracle --arm paper-full --paper-max-tokens 100
+python -m margin_bench.e2e.score --work <neutral folder> --questions <out>/questions.json
+```
+
+What is original and what Margin changes. The three paper-style arms (`paper-closedbook`, `paper-oracle`, `paper-full`) are the original single-prompt form: one llama-server call each, the paper's two QA templates (closed book; multi-document QA with `Document [k](Title: t) text` lines in the file's order), the bare NQ question, temperature 0 and the paper's `--max-new-tokens` of 100. Margin's form A changes only the DELIVERY: the same 20 documents (the same `Document [k](Title: t) text` strings) are fed as 20 user turns of a chat history, each answered `Noted.`, then the question is asked through margin-cli with its tools. Every Margin arm is asked `<NQ question>? Answer in a few words.` so a chat model answers short; the paper arms ask the bare question. The feed carries no id, flag or position (`has_answer` marks the gold turn for the evidence analysis only and is never fed).
+
+Forms. `single` (A, the main form, closest to the original): each (question, position) is its own feed with its own `feed_id`, nothing is shared between questions; a sample of N questions (default 300, seeded, from the 2,655) is used at all five positions so the position curve can be drawn (N x 5 feeds). The feed is about 3.7K estimated tokens (max 4.1K) at every position, so it fits any window; the converter does not depend on the window. `bundle` (B, optional): 10 questions share one feed of about 200 passages (their gold passages at Latin-square depths plus every question's 19 distractors, about 36K estimated tokens), with the original answers and no replacement, so that memory and compaction matter.
+
+Scoring is the paper's `best_subspan_em` over all accepted answers (the normalised answer occurs in the normalised response; `<think>` blocks are cut first); `strict` is a whole-word variant next to it; long answers and refusals are flagged for a hand check (`said_original` belongs to the counterfactual variant only).
+
+Source pin. The templates, the metric and the generation defaults were read (not run) from the paper's repository at commit `29b8a6d042ce29abccee3db1a73171a107d7e6af`; the sha256 of every file read is in `margin_bench.longctx.litm_original.PAPER_FILES` and in every `side.json`. A test checks that the two templates in the code are those files byte for byte, and the scorer's cases were produced by running the paper's own metric.
+
+Comparing with the paper. Numbers are comparable with the paper's only for the same reader model; ours is a local quantised model, and the paper's absolute accuracies were for other models. What is comparable is the SHAPE: the accuracy-by-position curve of the paper arms, and Margin's arms against them on identical documents. A thinking model needs a larger answer limit than the paper's 100 (`--paper-max-tokens`; the value is part of the run configuration, a resume under another one is refused).
+
+Cost. Prefill is about 940 tokens/s here, so a 20-document prompt of 4-5K tokens takes about 5 s: each single-prompt arm costs about N x 5 x 5 s (300 questions: 2 h 05 min per arm, closed book far less). Margin arms add the feed (20 turns) and the tool loop per feed.
+
+## Lost in the Middle on Margin: counterfactual variant (optional extra)
 
 What it measures: whether Margin's memory (summaries, notebook, search) lets the model find ONE passage among about 200 (26-35K tokens of passages fed as a chat history), compared with the floor (what fits in the window) and the oracle. It is end to end: the same runner, the same feed, the same ask as the LongMemEval path, but scored without a judge.
 
@@ -69,7 +93,7 @@ Data: the 20-document NaturalQuestions files of [Lost in the Middle](https://git
 Counterfactual: in each question's gold passage the gold answer is replaced, everywhere it occurs, by a different value of the same type and size taken from other questions' gold answers (seeded). The variant covers who / when (what year) / where / how-many questions only: a year replaces a year, digits replace digits, 2-3 capitalised alphabetic words replace a who answer, 1-2 such words a where answer; every other question type is skipped, as is any question where part of the original (another accepted answer, a word of it, a substring such as "1990s") would survive in the passage. The right answer is what the passage now says, so the model cannot know it from training, and no screening of known questions is needed. Questions whose answer is not verbatim in the gold passage are skipped and counted. A bundle is the gold passages of 10 questions at 10 different depths plus their 19 hard negatives each, one passage per user turn; the 10 questions share one fed history and each is asked on its own copy.
 
 ```
-python -m margin_bench.longctx.convert_litm --data <lost-in-the-middle folder> --out <folder outside git> --bundles 4 --seed 7
+python -m margin_bench.longctx.convert_litm --variant counterfactual --data <lost-in-the-middle folder> --out <folder outside git> --bundles 4 --seed 7
 python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder> --questions <out>/questions.json --mode 1 --window 16384 --arm margin --arm floor
 python -m margin_bench.e2e.score --work <neutral folder> --questions <out>/questions.json
 ```

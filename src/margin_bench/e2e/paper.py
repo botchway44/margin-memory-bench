@@ -7,6 +7,10 @@ The prompt is built as `prepare_prompt` in LongMemEval `src/generation/run_gener
 `useronly=false`, `cot=false`, no retrieval: the evidence sessions sorted by date string (stable), each as `### Session N:` / `Session Date:` / `Session Content:` and the
 turns as `json.dumps([{"role", "content"}, ...])` (the `has_answer` flag removed), then the question date and the question. One user message, temperature 0.
 Thinking is the model's default (nothing is sent to change it), as in the Margin arms.
+
+Lost in the Middle (question type `nq-single` or `nq-bundle`, longctx/litm_original.py) has three paper-style arms here, all outside Margin and all the paper's own QA templates:
+`paper-closedbook` (the question only), `paper-oracle` (only the gold document, `Document [1]`) and `paper-full` (every document of the feed in the feed's order). The documents are read back
+from the fed turns (the user turns ARE the paper's `Document [k](Title: ...) text` strings), the question is the bare NQ question, `max_tokens` is the paper's 100 (`--paper-max-tokens`).
 """
 
 from __future__ import annotations
@@ -17,9 +21,10 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from margin_bench.longctx import litm_original as litm
 from margin_bench.retrieval.longmemeval import Question
 
-from .arms import oracle_question
+from .arms import ArmError, oracle_question
 from .jsonx import as_dict, as_list, get_int, get_str
 from .results import SCHEMA, Key, Result
 from .runner import Context
@@ -44,6 +49,36 @@ def prompt(question: Question) -> str:
     return TEMPLATE.format(history_string(question), question.date, question.text)
 
 
+PAPER_ARMS = ("paper-oracle", "paper-closedbook", "paper-full")
+LITM_ARMS = ("paper-closedbook", "paper-full")  # the two arms that exist only for Lost in the Middle
+
+
+def is_litm(question: Question) -> bool:
+    return question.type.startswith("nq-")
+
+
+def litm_prompt(question: Question, arm: str) -> str:
+    """The paper's prompt for one Lost in the Middle question: closed book, the gold document alone, or every document of the feed in order."""
+    bare = litm.bare_question(question.text)
+    if arm == "paper-closedbook":
+        return litm.fill_closedbook(bare)
+    documents = [(t.content, t.has_answer) for s in question.sessions for t in s.turns if t.role == "user"]
+    if arm == "paper-full":
+        return litm.fill_qa(bare, [d for d, _ in documents])
+    gold = [d for d, flag in documents if flag]
+    if len(gold) != 1:
+        raise ArmError(f"{question.id}: expected exactly one gold document in the feed, found {len(gold)}")
+    return litm.fill_qa(bare, [litm.DOCUMENT.sub("Document [1]", gold[0], count=1)])  # the oracle file holds that one passage as Document [1]
+
+
+def prompt_for(question: Question, arm: str) -> str:
+    if is_litm(question):
+        return litm_prompt(question, arm)
+    if arm != "paper-oracle":
+        raise ArmError(f"arm {arm} exists only for Lost in the Middle questions; {question.id} is a LongMemEval question")
+    return prompt(question)
+
+
 @dataclass(frozen=True)
 class Reply:
     answer: str
@@ -65,18 +100,19 @@ def ask(chat_url: str, text: str, max_tokens: int = MAX_TOKENS, timeout: float =
     return Reply(get_str(message, "content").strip(), get_int(usage, "prompt_tokens"), get_int(usage, "completion_tokens"), ms)
 
 
-def run_question(ctx: Context, question: Question, window: int, servers: Servers) -> Result:
-    """The paper-oracle arm of one question: one call, one result file (same schema and resume as the other arms)."""
-    key = Key(question.id, 1, window, "paper-oracle", ctx.background_jobs)
+def run_question(ctx: Context, question: Question, window: int, servers: Servers, arm: str = "paper-oracle") -> Result:
+    """A paper-style arm of one question: one call, one result file (same schema and resume as the other arms)."""
+    key = Key(question.id, 1, window, arm, ctx.background_jobs)
     started = datetime.now(UTC).isoformat(timespec="seconds")
-    text = prompt(question)
-    reply = ask(servers.chat_url, text)
+    text = prompt_for(question, arm)
+    limit = ctx.paper_max_tokens if ctx.paper_max_tokens is not None else litm.PAPER_MAX_TOKENS if is_litm(question) else MAX_TOKENS
+    reply = ask(servers.chat_url, text, limit)
     result = Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=started, qid=question.id, qtype=question.type, abstention=question.abstention,
-        mode=1, window=window, arm="paper-oracle", repeat=key.repeat, background_jobs=ctx.background_jobs, answer=reply.answer,
+        mode=1, window=window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=reply.answer,
         exit="done" if reply.answer else "empty_answer", cli_exit_code=0, tool_calls=[], compactions=[], compaction_failed=0, feed_events=0, padded_turns=[],
         prompt_n=reply.prompt_n, predicted_n=reply.predicted_n, request_hashes=[], ms={"feed": 0, "ask": reply.ms}, versions=dict(ctx.versions),
-        feed="paper-prompt", notes=["outside Margin: the paper's dated reader prompt over the evidence sessions", f"prompt chars {len(text)}"],
+        feed="paper-prompt", notes=[("outside Margin: the Lost in the Middle paper's QA prompt, " + arm if is_litm(question) else "outside Margin: the paper's dated reader prompt over the evidence sessions"), f"prompt chars {len(text)}", f"max_tokens {limit}"],
     )
     ctx.store.write(key, result)
     return result

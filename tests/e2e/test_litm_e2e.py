@@ -442,11 +442,11 @@ def test_the_exclude_list_is_read_and_recorded_in_side_json(tmp_path: Path) -> N
             out.write(json.dumps({"question": r.question, "answers": list(r.answers), "ctxs": ctxs}) + "\n")
     veto = tmp_path / "veto.txt"
     veto.write_text(f"{person(0)}\n", encoding="utf-8")
-    assert conv.main(["--data", str(tmp_path / "data"), "--out", str(tmp_path / "out"), "--bundles", "1", "--exclude-answers", str(veto)]) == 0
+    assert conv.main(["--variant", "counterfactual", "--data", str(tmp_path / "data"), "--out", str(tmp_path / "out"), "--bundles", "1", "--exclude-answers", str(veto)]) == 0
     settings = json.loads((tmp_path / "out" / "side.json").read_text(encoding="utf-8"))["settings"]
     assert settings["excluded_answers"] == [person(0).casefold()] and settings["exclude_answers_file"] == "veto.txt" and settings["quota"] == {"who": 4, "year": 4, "where": 2}
     with pytest.raises(SystemExit, match="add up to 10"):
-        conv.main(["--data", str(tmp_path / "data"), "--out", str(tmp_path / "out2"), "--quota", "who=5,year=4"])
+        conv.main(["--variant", "counterfactual", "--data", str(tmp_path / "data"), "--out", str(tmp_path / "out2"), "--quota", "who=5,year=4"])
 
 
 def test_a_new_replacement_is_never_the_original_of_another_question_in_the_bundle() -> None:

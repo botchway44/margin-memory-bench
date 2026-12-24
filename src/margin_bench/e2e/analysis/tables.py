@@ -10,9 +10,9 @@ from . import drops
 from .outcomes import ORACLE_WINDOW, Outcome, Outcomes, cell, live_of
 from .stats import MIN_GAP, Interval, bootstrap, recovery, recovery_gap, recovery_point
 
-LABELS = {"margin": "Margin-FTS5", "hybrid": "Margin-hybrid", "floor": "floor (no memory)", "oracle": "oracle (Margin, evidence only)", "paper-oracle": "oracle (paper prompt, dated; outside Margin)"}
+LABELS = {"margin": "Margin-FTS5", "hybrid": "Margin-hybrid", "floor": "floor (no memory)", "oracle": "oracle (Margin, evidence only)", "paper-oracle": "oracle (paper prompt, dated; outside Margin)", "paper-closedbook": "closed book (paper prompt; outside Margin)", "paper-full": "all documents (paper prompt; outside Margin)"}
 GAP_HEAD = "gap (oracle - floor, questions)"
-ARM_ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle")
+ARM_ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle", "paper-closedbook", "paper-full")
 
 
 def md(header: Sequence[str], rows: Sequence[Sequence[object]]) -> str:

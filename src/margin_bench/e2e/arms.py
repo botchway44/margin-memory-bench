@@ -10,6 +10,7 @@
                   When not even one pair fits, the chat is empty.
     oracle        Margin with only the EVIDENCE sessions (`answer_session_ids`), fed as Mode 1 and asked the same way: the ceiling for this model in Margin's request shape
     paper-oracle  outside Margin: the paper's reader prompt over the evidence sessions, one llama-server call (paper.py)
+    paper-closedbook, paper-full   Lost in the Middle only: the paper's closed-book prompt, and all 20 documents in the paper's QA prompt (paper.py)
 
 The three reference arms do not depend on the Mode (floor and oracle are one chat), so they always run as Mode 1.
 """
@@ -24,9 +25,9 @@ from margin_bench.retrieval.longmemeval import Question
 from . import feed as feedmod
 from .feed import Feed, Line, parse_date_ms
 
-ARMS = ("margin", "hybrid", "hybrid-product", "floor", "oracle", "paper-oracle")
+ARMS = ("margin", "hybrid", "hybrid-product", "floor", "oracle", "paper-oracle", "paper-closedbook", "paper-full")
 MEMORY_ARMS = ("margin", "hybrid", "hybrid-product")  # fed the whole haystack, in either Mode
-REFERENCE_ARMS = ("floor", "oracle", "paper-oracle")
+REFERENCE_ARMS = ("floor", "oracle", "paper-oracle", "paper-closedbook", "paper-full")
 FLOOR_SHARE_TENTHS = 6  # 0.6 x W, the plan's rule
 FOLD_SHARE_TENTHS = 7  # margin-cli folds a request above 0.7 x W
 FLOOR_OVERHEAD_TOKENS = 3000  # room kept for what `ask` adds: system text, principles, tool definitions, the question (2,123 measured with the scripted tools; the pilot must re-measure)

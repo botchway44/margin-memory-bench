@@ -10,7 +10,7 @@ from ..arms import REFERENCE_ARMS
 from .outcomes import Cell, Outcomes, cell
 
 WARN_GAP = 3
-ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle")
+ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle", "paper-closedbook", "paper-full")
 
 
 def share(outcomes: Outcomes, key: Cell) -> str:

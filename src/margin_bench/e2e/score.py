@@ -76,14 +76,25 @@ def flags_of(response: str, original: str = "") -> list[str]:
     return out
 
 
-def verdict(question: Question, response: str, original: str = "") -> dict[str, object]:
+def paper_em(response: str, answers: Sequence[str]) -> bool:
+    """`best_subspan_em` of the Lost in the Middle repository, exactly: over ALL accepted answers (the alias list), correct when any normalised answer occurs in the normalised response.
+    Unlike `best_subspan_em` above it keeps the paper's reading of an answer that normalises to nothing ("the"): that matches any response."""
+    said = normalise(strip_think(response))
+    return any(normalise(a) in said for a in answers)
+
+
+def verdict(question: Question, response: str, original: str = "", accepted: Sequence[str] = ()) -> dict[str, object]:
+    if accepted:  # the original variant: every accepted answer counts, as in the paper; said_original does not apply
+        correct = paper_em(response, accepted)
+        return {"question_id": question.id, "question_type": question.type, "abstention": False, "path": "metric", "metric": "best_subspan_em", "precheck": "undecided", "precheck_reason": "",
+                "reply": "", "official": correct, "strict": any(whole_word_em(response, a) for a in accepted), "error": "", "flags": flags_of(response), "right_answer": " | ".join(accepted)}
     correct = best_subspan_em(response, question.answer)
     strict = whole_word_em(response, question.answer)
     return {"question_id": question.id, "question_type": question.type, "abstention": False, "path": "metric", "metric": "best_subspan_em", "precheck": "undecided", "precheck_reason": "",
             "reply": "", "official": correct, "strict": strict, "error": "", "flags": flags_of(response, original), "right_answer": question.answer}
 
 
-def score_work(work: Path, questions: dict[str, Question], originals: dict[str, str] | None = None) -> tuple[int, Counter[str]]:
+def score_work(work: Path, questions: dict[str, Question], originals: dict[str, str] | None = None, accepted: dict[str, list[str]] | None = None) -> tuple[int, Counter[str]]:
     """Write a verdict for every result file that has none; returns (how many written, the count of each flag over them)."""
     base = work / "results"
     written = 0
@@ -97,12 +108,24 @@ def score_work(work: Path, questions: dict[str, Question], originals: dict[str, 
         qid = get_str(result, "qid")
         if qid not in questions:
             raise SystemExit(f"{path}: question {qid!r} is not in the questions file")
-        out = verdict(questions[qid], get_str(result, "answer"), (originals or {}).get(qid, ""))
+        out = verdict(questions[qid], get_str(result, "answer"), (originals or {}).get(qid, ""), (accepted or {}).get(qid, ()))
         atomic_write(target, json.dumps(out, indent=1, ensure_ascii=False) + "\n")
         written += 1
         for flag in out["flags"] if isinstance(out["flags"], list) else []:
             flagged[str(flag)] += 1
     return written, flagged
+
+
+def accepted_from(side: Path) -> dict[str, list[str]]:
+    """The original variant's alias lists (`answers` in each side row); empty for the counterfactual variant."""
+    rows = as_dict(json.loads(side.read_text(encoding="utf-8")), str(side)).get("questions")
+    out: dict[str, list[str]] = {}
+    for row in rows if isinstance(rows, list) else []:
+        item = as_dict(row, str(side))
+        answers = item.get("answers")
+        if isinstance(answers, list):
+            out[get_str(item, "question_id")] = [str(a) for a in answers]
+    return out
 
 
 def originals_from(side: Path) -> dict[str, str]:
@@ -128,8 +151,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     side = args.side or args.questions.parent / "side.json"
     originals = originals_from(side) if side.is_file() else {}
     if not side.is_file():
-        print(f"warning: {side} not found: the said_original flag can never be raised", file=sys.stderr)
-    written, flagged = score_work(args.work, {q.id: q for q in load(args.questions)}, originals)
+        print(f"warning: {side} not found: the said_original flag can never be raised, and the alias lists of the original variant are not read (only the first answer counts)", file=sys.stderr)
+    accepted = accepted_from(side) if side.is_file() else {}
+    written, flagged = score_work(args.work, {q.id: q for q in load(args.questions)}, originals, accepted)
     print(f"{written} verdict(s) written; flagged for a hand check: " + (", ".join(f"{k} {v}" for k, v in sorted(flagged.items())) or "none"))
     return 0
 
