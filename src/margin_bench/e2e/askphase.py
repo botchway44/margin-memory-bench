@@ -87,7 +87,9 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
         cli.stop_stack(stack)
     answers = asked.of_kind("answer")
     if asked.exit_code not in (0, 5) or not answers:
-        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event"), asked.exit_code, asked.stderr)
+        ends = asked.of_kind("run_end")
+        detail = f"; run_end: {json.dumps(ends[-1], sort_keys=True)[:400]}" if ends else f"; events: {[e.get('event') for e in asked.events][-8:]}"
+        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event") + detail, asked.exit_code, asked.stderr)
     result = _result(ctx, key, question, job, fed, arm, asked, snap, snapshot_sha, stack.argv, run_start, retrieval, dump)
     shutil.rmtree(scratch / "store", ignore_errors=True)
     ctx.store.write(key, result)
