@@ -15,12 +15,18 @@ from margin_bench.retrieval.longmemeval import Question, parse
 
 from .fakecli_helpers import commands, drive
 
-FIRST = ["Alice", "Boris", "Chen", "Dara", "Emil", "Fatou", "Goran", "Hana", "Ivo", "Jun", "Kofi", "Lena", "Mira", "Nico", "Olga", "Pavel", "Quinn", "Rosa", "Sven", "Tara"]
-LAST = ["Adler", "Brandt", "Cole", "Diaz", "Eriksen", "Ford", "Gray", "Hale"]
+
+def code(i: int) -> str:
+    """Two letters that differ for every i below 676: names built from them never share a word."""
+    return chr(97 + i % 26) + chr(97 + i // 26 % 26)
+
+
+def person(i: int) -> str:
+    return f"Fa{code(i)}o Zu{code(i)[::-1]}na"
 
 
 def raw(i: int, answer: str | None = None, in_gold: bool = True) -> conv.Raw:
-    name = answer if answer is not None else f"{FIRST[i % 20]} {LAST[(i // 20) % 8]}"
+    name = answer if answer is not None else person(i)
     gold_text = f"Report {i}. The winner of contest number {i} was {name}, who then retired to a quiet farm. Contest {i} was held in a hall." if in_gold else f"Report {i}. Nobody won contest {i}."
     negatives = tuple((f"Topic {i} {k}", f"Passage {k} about topic {i}: weather and farms. " + ("The winner was someone else. " if k == 3 else "") + f"Serial {i}-{k}.") for k in range(19))
     return conv.Raw(i, f"who won contest number {i}", (name,), (f"Contest {i}", gold_text), negatives)
@@ -32,7 +38,7 @@ def dataset(n: int = 120) -> list[conv.Raw]:
 
 @pytest.fixture(scope="module")
 def converted() -> conv.Converted:
-    return conv.convert(dataset(), 4, 7)
+    return conv.convert(mixed(), 4, 7)
 
 
 def questions_of(done: conv.Converted) -> list[Question]:
@@ -100,7 +106,7 @@ def test_a_question_whose_answer_is_not_in_its_gold_passage_is_skipped_and_count
     data = dataset()
     data[first] = raw(first, in_gold=False)
     data[second] = conv.Raw(second, f"who won contest number {second}", ("Nobody Atall",), data[second].gold, data[second].negatives)
-    done = conv.convert(data, 1, 7)
+    done = conv.convert(data, 1, 7, conv.Rules({"who": 10}))
     assert done.skipped == {"answer not verbatim in the gold passage": 2}
     assert {int(str(r["nq_index"])) for r in done.side}.isdisjoint({first, second}) and len(done.questions) == 10 and done.examined == 12
 
@@ -258,7 +264,7 @@ def test_questions_are_typed_by_their_first_interrogative_and_answers_must_fit_t
     assert conv.fits("where", "Toledo") and conv.fits("where", "New York") and not conv.fits("where", "inside the cell nucleus") and not conv.fits("where", "Los Angeles County Jail")
 
 
-def mixed(n: int = 160) -> list[conv.Raw]:
+def mixed(n: int = 300) -> list[conv.Raw]:
     """Questions of every type, so a replacement has to come from the right bucket."""
     out: list[conv.Raw] = []
     for i in range(n):
@@ -272,7 +278,7 @@ def mixed(n: int = 160) -> list[conv.Raw]:
             count = str(100 + i * 3)
             out.append(conv.Raw(i, f"how many seats did hall {i} have", (count,), (f"Hall {i}", f"Hall {i} had {count} seats in total."), raw(i).negatives))
         elif kind == 3:
-            place = ["Toledo", "Lisbon", "Oslo", "Dakar", "Quito", "Lima"][i % 6] + ("" if i < 30 else f" {LAST[i % 8]}")
+            place = f"Plac{code(i)}ia"
             out.append(conv.Raw(i, f"where is hall {i}", (place,), (f"Hall {i}", f"Hall {i} stands in {place} near the river."), raw(i).negatives))
         else:
             out.append(conv.Raw(i, f"what is hall {i} made of", ("Stone",), (f"Hall {i}", f"Hall {i} is made of Stone."), raw(i).negatives))
@@ -280,14 +286,20 @@ def mixed(n: int = 160) -> list[conv.Raw]:
 
 
 def test_a_replacement_has_the_type_of_the_question_and_other_types_are_skipped() -> None:
-    done = conv.convert(mixed(), 2, 7)
+    done = conv.convert(mixed(), 2, 7, conv.Rules({"who": 3, "year": 3, "where": 2, "count": 2}))
     assert len(done.questions) == 20
-    kinds = Counter(str(r["kind"]) for r in done.side)
-    assert set(kinds) == {"who", "year", "count", "where"}
+    assert set(Counter(str(r["kind"]) for r in done.side)) == {"who", "year", "count", "where"}
     for row in done.side:
         kind, orig, new = str(row["kind"]), str(row["original_answer"]), str(row["replacement"])
-        assert conv.fits(kind, new) and abs(conv.size(kind, orig) - conv.size(kind, new)) <= 1
-    assert done.skipped.get("question type not covered (only who / when / where / how many)", 0) > 0
+        assert conv.fits(kind, new) and (kind == "year" or abs(conv.size(kind, orig) - conv.size(kind, new)) <= 1)
+    assert done.skipped.get("question type not covered (only who / when / where; how-many is not represented)", 0) > 0
+
+
+def test_a_bundle_holds_at_most_its_quota_of_each_type_and_the_report_counts_them() -> None:
+    done = conv.convert(mixed(), 3, 7)
+    assert all(info["kinds"] == {"who": 4, "year": 4, "where": 2} for info in done.bundles) and done.report()["kinds"] == {"who": 12, "year": 12, "where": 6}
+    assert done.skipped.get("the bundle already holds its quota of this question type", 0) > 0
+    assert Counter(str(r["kind"]) for r in done.side if r["bundle"] == "lc-b01") == Counter({"who": 4, "year": 4, "where": 2})
 
 
 def raw_with(text: str, answers: tuple[str, ...], question: str = "who won contest number 1", title: str = "Contest 1") -> conv.Raw:
@@ -301,6 +313,7 @@ def raw_with(text: str, answers: tuple[str, ...], question: str = "who won conte
         ("Alice Adler won; also known as the Champ.", ("Alice Adler", "the Champ"), "Contest 1", "alias 'the Champ'"),  # another accepted answer survives
         ("In 1990 and through the 1990s it grew.", ("1990",), "Contest 1", "the original as a substring"),  # catches 1990s
         ("Alice Adler won.", ("Alice Adler",), "Prize of Adler Hall", "word 'Adler'"),  # in the title
+        ("Lee Rom won. Later Rom retired.", ("Lee Rom",), "Contest 1", "word 'Rom'"),  # a three-letter surname survives
         ("Alice Adler won.", ("Alice Adler",), "Contest 1", None),  # clean
     ],
 )
@@ -341,3 +354,120 @@ def test_a_later_question_whose_gold_holds_an_earlier_answer_in_its_title_is_ski
     pool = {"who": ["Zed Zorro"], "year": [], "count": [], "where": []}
     assert conv.try_pick(raw_with("Alice Adler won.", ("Alice Adler",), title="Cy Dunn Hall"), taken, pool, 7, skips) is None
     assert skips.counts == Counter({"answer conflicts with another gold passage or question of the bundle": 1})
+
+
+def test_a_surname_alone_in_the_questions_own_negatives_skips_the_question() -> None:
+    clean_raw = raw_with("Alice Adler won.", ("Alice Adler",))
+    leaky = conv.Raw(1, clean_raw.question, clean_raw.answers, clean_raw.gold, (*clean_raw.negatives[:5], ("Topic", "Old Sir Adler founded the town."), *clean_raw.negatives[5:]))
+    pool = {"who": ["Zed Zorro", "Mia Moon"], "year": [], "count": [], "where": []}
+    skips = conv.Skips(Counter())
+    assert conv.try_pick(clean_raw, [], pool, 7, conv.Skips(Counter())) is not None
+    assert conv.try_pick(leaky, [], pool, 7, skips) is None
+    assert skips.counts == Counter({"a distinctive word of the original is in the question's own negatives": 1})
+    assert conv.distinctive("Alice Adler", "who", "who won it") == ("Alice", "Adler") and conv.distinctive("Alice Adler", "who", "did alice win") == ("Adler",)
+    assert conv.distinctive("Bo Lee", "who", "who is it") == ("Lee",) and conv.distinctive("Rome", "where", "where is it") == ("Rome",)
+
+
+def test_a_bundle_negative_with_the_surname_of_any_original_is_dropped() -> None:
+    data = [raw(i) for i in range(10)]
+    surname = person(0).split()[1]
+    data[3] = conv.Raw(3, data[3].question, data[3].answers, data[3].gold, (("Other", f"Sir {surname} founded a town."), *data[3].negatives[1:]))
+    skips = conv.Skips(Counter())
+    pool = {"who": [person(i) for i in range(50, 60)], "year": [], "count": [], "where": []}
+    picked: list[conv.Picked] = []
+    for r in data:
+        found = conv.try_pick(r, picked, pool, 7, skips, conv.Rules({"who": 10}))
+        assert found is not None, skips.counts
+        picked.append(found)
+    order, _, dropped, _ = conv.layout(picked, 0, 7)
+    text = "\n".join(conv.passage_text(x) for x in order)
+    assert surname not in text and dropped >= 1
+    for p in picked:
+        assert not any(conv.occurs(w, text) for w in p.distinct)  # no distinctive word of any original is anywhere in the fed bundle
+
+
+def test_a_replacement_year_stays_close_and_keeps_its_rank_among_the_other_years() -> None:
+    text = "The team won five titles, in 2001, 1956, 1975, 2015 and 2017."
+    row = conv.Raw(1, "what year did the team win its first title", ("1956",), ("Team", text), raw(1).negatives)
+    got = conv.year_candidates(row, "1956")
+    assert got and all(1941 <= int(y) <= 1971 and int(y) < 1975 and y not in ("1956",) for y in got)  # the earliest stays the earliest
+    mid = conv.Raw(1, "when", ("1975",), ("Team", text), raw(1).negatives)
+    assert all(1956 < int(y) < 2001 for y in conv.year_candidates(mid, "1975"))  # in the middle: between the same two years
+    last = conv.Raw(1, "when", ("2017",), ("Team", text), raw(1).negatives)
+    assert all(int(y) > 2015 and int(y) <= 2018 for y in conv.year_candidates(last, "2017"))  # the latest stays the latest, never after 2018
+    old = conv.Raw(1, "when", ("1750",), ("Team", "It began in 1750."), raw(1).negatives)
+    assert conv.year_candidates(old, "1750") == []  # nothing before 1800
+    chosen = conv.choose_replacement(row, "1956", "year", {"who": [], "year": [], "count": [], "where": []}, [], 7)
+    assert chosen is not None and int(chosen[0]) < 1975 and "within 15" in chosen[1]
+
+
+def test_organisations_and_people_do_not_cross_into_the_wrong_pool() -> None:
+    names = {"alice"}
+    assert conv.has_org_word("Universal Pictures") and conv.has_org_word("Stanford Cardinal") and conv.has_org_word("MGM Resorts International") and not conv.has_org_word("Alice Adler")
+    assert conv.looks_like_person("Alice Hoard", names) and not conv.looks_like_person("New York", names)
+    data = [conv.Raw(i, "who made it", (a,), (f"T{i}", f"Made by {a} long ago."), raw(i).negatives) for i, a in enumerate(["Alice Adler", "Universal Pictures", "Bob Brown"])]
+    pool = conv.eligible_pool(data)
+    assert pool["who"] == ["Alice Adler", "Bob Brown"]
+    where = [conv.Raw(i, "where is it", (a,), (f"T{i}", f"It is in {a} today."), raw(i).negatives) for i, a in enumerate(["Alice Hoard", "Toledo", "New York"])]
+    assert conv.eligible_pool([*data, *where])["where"] == ["Toledo", "New York"]  # Alice Hoard looks like a person: Alice is a first name of the who answers
+
+
+def test_a_who_original_next_to_a_pronoun_or_an_organisation_is_skipped() -> None:
+    pool = {"who": ["Zed Zorro", "Mia Moon"], "year": [], "count": [], "where": []}
+    for text, why in (("Alice Adler wrote it. She also sang.", "a gendered pronoun sits next to the answer"), ("Alice Adler won. It was in May. He left.", None)):
+        skips = conv.Skips(Counter())
+        got = conv.try_pick(raw_with(text, ("Alice Adler",)), [], pool, 7, skips)
+        assert (got is None) == (why is not None) and (why is None or skips.counts == Counter({why: 1}))
+    skips = conv.Skips(Counter())
+    assert conv.try_pick(raw_with("Universal Pictures made it.", ("Universal Pictures",)), [], pool, 7, skips) is None and skips.counts == Counter({"answer is an organisation": 1})
+
+
+def test_the_exclude_list_vetoes_originals_and_replacements() -> None:
+    pool = {"who": ["Zed Zorro", "Mia Moon"], "year": [], "count": [], "where": []}
+    skips = conv.Skips(Counter())
+    assert conv.try_pick(raw_with("Alice Adler won.", ("Alice Adler",)), [], pool, 7, skips, conv.Rules(excluded=frozenset({"alice adler"}))) is None and skips.counts == Counter({"answer vetoed by the exclude list": 1})
+    got = conv.try_pick(raw_with("Alice Adler won.", ("Alice Adler",)), [], pool, 7, conv.Skips(Counter()), conv.Rules(excluded=frozenset({"zed zorro"})))
+    assert got is not None and got.replacement == "Mia Moon"
+    assert conv.choose_replacement(raw_with("Alice Adler won.", ("Alice Adler",)), "Alice Adler", "who", {"who": ["Zed Zorro"], "year": [], "count": [], "where": []}, [], 7, conv.Rules(excluded=frozenset({"zed zorro"}))) is None
+
+
+def test_the_exclude_list_is_read_and_recorded_in_side_json(tmp_path: Path) -> None:
+    data = tmp_path / "data" / "qa_data" / "20_total_documents"
+    data.mkdir(parents=True)
+    import gzip
+
+    with gzip.open(data / "nq-open-20_total_documents_gold_at_0.jsonl.gz", "wt", encoding="utf-8") as out:
+        for r in mixed(300):
+            ctxs = [{"title": r.gold[0], "text": r.gold[1], "isgold": True}, *({"title": t, "text": x, "isgold": False} for t, x in r.negatives)]
+            out.write(json.dumps({"question": r.question, "answers": list(r.answers), "ctxs": ctxs}) + "\n")
+    veto = tmp_path / "veto.txt"
+    veto.write_text(f"{person(0)}\n", encoding="utf-8")
+    assert conv.main(["--data", str(tmp_path / "data"), "--out", str(tmp_path / "out"), "--bundles", "1", "--exclude-answers", str(veto)]) == 0
+    settings = json.loads((tmp_path / "out" / "side.json").read_text(encoding="utf-8"))["settings"]
+    assert settings["excluded_answers"] == [person(0).casefold()] and settings["exclude_answers_file"] == "veto.txt" and settings["quota"] == {"who": 4, "year": 4, "where": 2}
+    with pytest.raises(SystemExit, match="add up to 10"):
+        conv.main(["--data", str(tmp_path / "data"), "--out", str(tmp_path / "out2"), "--quota", "who=5,year=4"])
+
+
+def test_a_new_replacement_is_never_the_original_of_another_question_in_the_bundle() -> None:
+    pool = {"who": ["Bob Ray", "Mia Moon"], "year": [], "count": [], "where": []}
+    taken = [picked("Bob Ray won.", "Bob Ray", "Cy Dunn", "who won it")]
+    mine = raw_with("Alice Adler won.", ("Alice Adler",), title="T")
+    got = conv.choose_replacement(mine, "Alice Adler", "who", pool, taken, 7)
+    assert got is not None and got[0] == "Mia Moon"
+
+
+def test_said_original_uses_whole_words_and_a_missing_side_file_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert score.flags_of("It was in the 1990s.", "1990") == [] and score.flags_of("It was 1990.", "1990") == ["said_original"]
+    qpath = tmp_path / "q" / "questions.json"
+    qpath.parent.mkdir()
+    qpath.write_text("[]", encoding="utf-8")
+    assert score.main(["--work", str(tmp_path / "work"), "--questions", str(qpath)]) == 0
+    assert "said_original flag can never be raised" in capsys.readouterr().err
+
+
+def test_strict_accepts_a_possessive_and_the_papers_metric_is_unchanged() -> None:
+    assert score.whole_word_em("It was Ernest Rutherford's discovery.", "Ernest Rutherford") and score.whole_word_em("It was Ernest Rutherford\u2019s.", "Ernest Rutherford")
+    assert not score.whole_word_em("Rutherfordian", "Rutherford")
+    assert score.normalise("Rutherford's") == "rutherfords"  # official: exactly the paper's normalisation (punctuation removed), a substring match
+    assert score.best_subspan_em("Rutherford's", "Rutherford") and score.best_subspan_em("Rutherfordian", "Rutherford")

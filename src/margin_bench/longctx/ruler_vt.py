@@ -2,7 +2,7 @@
 
 A chain is `VAR A = 48213`, `VAR B = VAR A`, ... (RULER's default: 4 hops, so 5 variables, all assigned the chain's value). The question gives the value and asks for every variable that holds it.
 RULER hides the chains among a repeated sentence ("The grass is green ...") or Paul Graham essays; here the filler is made of seeded synthetic sentences, so no external text is used.
-A bundle holds 10 chains, one per question, each with its own value; the chain's FIRST line sits at the depth slot of the Latin square (as in the other converters) and its hops follow it, in order, at later random lines.
+A bundle holds 10 chains, one per question, each with its own value; the chain's FIRST line sits at the depth slot of the Latin square (as in the other converters) and its hops follow it, in order, at later random lines inside the SAME slot band: all five lines of a chain lie in one tenth of the feed, so a depth curve is not a recency curve.
 """
 
 from __future__ import annotations
@@ -81,18 +81,14 @@ def build(number: int, seed: int, target_chars: int) -> tuple[list[str], list[QS
         filler.append(line)
         chars += len(line) + 1
     total = len(filler) + BUNDLE * (HOPS + 1)
-    if total < BUNDLE * 4:
+    if total < BUNDLE * (2 * HOPS + 1):
         raise ConvertError("the token target leaves too little filler for ten depth slots")
     slots = slot_order(number)
     place: dict[int, str] = {}
-    roots: dict[int, int] = {}
-    for k, slot in enumerate(slots):
-        low, high = slot * total // BUNDLE, min((slot + 1) * total // BUNDLE - 1, total - 1 - 2 * HOPS)
-        roots[k] = rng.randint(low, high)
-        place[roots[k]] = chains[k][2][0]
-    for k in range(BUNDLE):
-        free = [p for p in range(roots[k] + 1, total) if p not in place and p not in roots.values()]
-        for p, line in zip(sorted(rng.sample(free, HOPS)), chains[k][2][1:]):
+    for k, slot in enumerate(slots):  # ALL the lines of a chain sit inside its depth slot's band, in order
+        low, high = slot * total // BUNDLE, (slot + 1) * total // BUNDLE - 1
+        free = [p for p in range(low, high + 1) if p not in place]
+        for p, line in zip(sorted(rng.sample(free, HOPS + 1)), chains[k][2]):
             place[p] = line
     rest = iter(filler)
     lines_all = [place[p] if p in place else next(rest) for p in range(total)]
@@ -103,7 +99,10 @@ def build(number: int, seed: int, target_chars: int) -> tuple[list[str], list[QS
             raise ConvertError(f"chain {k} of bundle {number + 1}: the generator's answer differs from the brute-force solver")
         positions = sorted(p for p, line in place.items() if line in lines)
         flagged = frozenset(p // LINES_PER_TURN for p in positions)
-        extra: dict[str, object] = {"value": value, "depth_slot": slots[k], "gold_position": roots[k], "lines_in_bundle": total, "depth": round(roots[k] / max(total - 1, 1), 3), "chain_positions": positions}
-        specs.append(QSpec(VT_QUESTION.format(query=value), "vt", tuple(names), flagged, extra))
+        span = max(total - 1, 1)
+        extra: dict[str, object] = {"value": value, "depth_slot": slots[k], "gold_position": positions[0], "lines_in_bundle": total, "depth": round(sum(positions) / len(positions) / span, 3),
+                                    "min_depth": round(positions[0] / span, 3), "max_depth": round(positions[-1] / span, 3), "chain_positions": positions}
+        decoys = tuple(n for other, (_, others, _) in enumerate(chains) if other != k for n in others)
+        specs.append(QSpec(VT_QUESTION.format(query=value), "vt", tuple(names), flagged, decoys, extra))
     return units, specs
 

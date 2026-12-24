@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import ruler_qa, ruler_vt
 from .convert_litm import BUNDLE
-from .ruler_common import RULER_COMMIT, RULER_FILES, RULER_REPO, ConvertError, assemble, refuse_inside_git
+from .ruler_common import RULER_COMMIT, RULER_FILES, RULER_REPO, RULER_SETTINGS, ConvertError, assemble, refuse_inside_git
 
 DATA_FILE = "hotpotqa.json"
 CHARS_PER_TOKEN = 3.5
@@ -92,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "questions.json").write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
     settings: dict[str, object] = {"variant": "ruler", "seed": args.seed, "qa_bundles": args.qa_bundles, "vt_bundles": args.vt_bundles, "target_tokens": args.tokens,
-                                   "source": {"repo": RULER_REPO, "commit": RULER_COMMIT, "files": RULER_FILES}}
+                                   "source": {"repo": RULER_REPO, "commit": RULER_COMMIT, "files": RULER_FILES}, "ruler_settings": RULER_SETTINGS}
     report: dict[str, object] = {"selected": len(questions), "examined_qa": examined, "skipped": dict(skips), "bundles": infos}
     (args.out / "side.json").write_text(json.dumps({"settings": settings, "report": report, "questions": side}, ensure_ascii=False, indent=1), encoding="utf-8")
     per_task = Counter(str(r["task"]) for r in side)
@@ -101,6 +101,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  skipped {count}: {why}")
     for info in infos:
         print(f"  {info}")
+    for task in ("qa_2", "vt"):
+        rows = [r for r in side if r["task"] == task]
+        for slot in range(BUNDLE) if rows else []:
+            mine = [r for r in rows if r["depth_slot"] == slot]
+            print(f"  {task} slot {slot}: min_depth {min(float(str(r['min_depth'])) for r in mine):.3f} .. max_depth {max(float(str(r['max_depth'])) for r in mine):.3f} ({len(mine)} questions)")
     chains = [r for r in side if r["task"] == "vt"]
     for row in chains[:: max(len(chains) // 5, 1)][:5]:
         print(f"  vt {row['question_id']}: value {row['value']}, variables {row['accepted']}, first line at {row['gold_position']} of {row['lines_in_bundle']}")
