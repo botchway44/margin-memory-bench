@@ -55,6 +55,7 @@ class Context:
     repo: Path | None = None
     embedding: Embedding | None = None  # the hybrid arm's embedding model (started once per run)
     paper_max_tokens: int | None = None  # `--paper-max-tokens`: the answer limit of the paper-style arms (default: the lane's own limit, 4096 for LongMemEval)
+    drain_timeout: float = 3600.0  # features-on feed: seconds to wait for the store's background jobs to finish before the stack is stopped
 
 
 def cli_commit(bin_path: Path) -> str:

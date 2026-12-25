@@ -92,14 +92,6 @@ def test_one_question_dry_run_gives_the_scripted_answer(cli: Path, tmp_path: Pat
     assert "Session date" not in json.dumps(asked)
 
 
-def test_background_jobs_on_is_refused_because_the_feed_runs_without_the_chat_model(cli: Path, tmp_path: Path) -> None:
-    work = tmp_path / "work"
-    script = write_script(tmp_path)
-    with pytest.raises(SystemExit, match="feed phase runs the summary model alone"):
-        run.main(args(cli, work, script, TINY, "--mode", "1", "--window", "4096", "--ids", "q3", "--background-jobs", "on"))
-    assert leftovers(work) == []
-
-
 # Hand computation (docs: plan 2c). The CLI's estimate of a message is ceil(chars / 3.5): a user turn of 1250 characters is 358 tokens, an assistant turn of
 # 700 characters is 200, so one pair is 558. The check runs before each user turn with the branch so far PLUS the coming user message; a compaction fires when
 # that is above 0.7 x window AND there are more than 5 steps (the app keeps up to 5 steps, at most 3000 tokens: 5 steps are 1316 tokens, so 5 are kept).

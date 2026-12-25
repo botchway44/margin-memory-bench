@@ -136,7 +136,7 @@ def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[
     feed_compactions = [as_dict_row(c) for c in compactions_raw] if isinstance(compactions_raw, list) else []
     failed = get_int(fed, "compaction_failed") + sum(get_int(e, "compactionFailed") for e in asked.of_kind("run_end"))
     seen = evidencemod.measure(question, dump)
-    versions = {**ctx.versions, "cli_run_start": (asked.run_start() or {}).get("versions"), "background_jobs": ctx.background_jobs}
+    versions = {**ctx.versions, "cli_run_start": (asked.run_start() or {}).get("versions"), "background_jobs": False, "feed_background_jobs": ctx.background_jobs}
     if arm in armsmod.MEMORY_ARMS:
         versions["retrieval"] = retrieval
     feed_commands = fed.get("commands")
@@ -146,7 +146,7 @@ def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[
     padded = fed.get("padded")
     return Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=run_start, qid=question.id, qtype=question.type, abstention=question.abstention,
-        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"), ended_early=get_str(end, "exit") in ENDED_EARLY, answer_final=final_flag if isinstance(final_flag, bool) else None,
+        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=False, feed_background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"), ended_early=get_str(end, "exit") in ENDED_EARLY, answer_final=final_flag if isinstance(final_flag, bool) else None,
         cli_exit_code=asked.exit_code, tool_calls=tool_calls_of([asked]), compactions=[*feed_compactions, *compactions_of("ask", asked)], compaction_failed=failed,
         feed_events=get_int(fed, "feed_events"), padded_turns=[str(p) for p in padded] if isinstance(padded, list) else [], prompt_n=get_int(answer_event, "promptN"),
         predicted_n=get_int(answer_event, "predictedN"), request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],

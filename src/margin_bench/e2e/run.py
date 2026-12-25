@@ -50,7 +50,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--mode", type=int, choices=(1, 2), action="append", required=True)
     p.add_argument("--window", type=int, action="append", required=True, help="tokens; repeat the flag for several windows")
     p.add_argument("--arm", action="append", default=None, help=f"one of {lanes.all_arms()} (single-call arms come from installed lanes)")
-    p.add_argument("--background-jobs", choices=("on", "off"), default="off", help="the store's model jobs (page summaries, pin observer): off for determinism")
+    p.add_argument("--background-jobs", choices=("on", "off"), default="off", help="the store's model jobs (page summaries, model pins, summary-tree upgrades): off for determinism. `on` applies to the FEED phase only (an idle chat-model stand-in answers the store's idle probe, and the jobs are drained before the store stops); the ask phase always runs with them off")
+    p.add_argument("--drain-timeout", type=float, default=3600.0, help="with --background-jobs on: seconds to wait per feed for the jobs to finish; a timeout is recorded as drain_timeout in the fed marker and run.json notes")
     p.add_argument("--ids", default="", help="comma-separated question ids (default: all)")
     p.add_argument("--subset", type=Path, help="a subset file (fixtures/subset-36.json): its `ids` are the questions to run (added to --ids)")
     p.add_argument("--servers", choices=("fake", "real"), default="real")
@@ -171,8 +172,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     spec = ServerSpec("fake", args.script) if args.servers == "fake" else ServerSpec("real", None, *(p for p in (args.qwen, args.summary_model) if p), summary_ngl=args.summary_ngl, chat_tools=chat_tools)
     mem = MemorySettings(int(args.memory_margin_gb * memcheck.GB), args.swap_limit_percent, args.skip_memcheck, args.skip_swapcheck, int(args.max_swap_used_gb * memcheck.GB), int(args.min_free_disk_gb * memcheck.GB))
-    if args.background_jobs == "on":
-        raise SystemExit("--background-jobs on needs the chat model during the feed; the feed phase runs the summary model alone (feed with gemma, then ask with Qwen4). Use off.")
     models: dict[str, object] = {"kind": spec.kind}
     cache = serversmod.default_hash_cache()  # one cache for every run, outside the work folder (its keys hold absolute paths)
     inputs: dict[str, object] = {"dataset": provenance.dataset_info(args.questions, cache)}
@@ -204,7 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         build["expect_max_turns"] = args.expect_max_turns
         if build["max_turns"] != args.expect_max_turns:
             raise SystemExit(f"refused to start: the CLI's turn limit is {build['max_turns']}, --expect-max-turns says {args.expect_max_turns}")
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs, **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {}),
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs, **({"feed_background_jobs": True} if background else {}), **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {}),
                                 **({"lanes": lanes.settings_of(questions), "control_sample": args.control_sample} if lanes.claiming(questions) else {})}  # a LongMemEval run records neither: its hash is unchanged
     digest = store.check_config(config)
     store.update_run(["notes", "machine"], {**buildinfo.machine_notes(), **buildinfo.bench_git(), "node_path": portable(node, args.work, repo)})  # published with run.json: the home folder becomes ~  # not in the hash: a reboot or an update changes them and the run is still the same run
@@ -223,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if embedding is not None and PRODUCT_ARM in arms:
             store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
                                                   "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
-        ctx = Context(MarginCli(args.cli, procs, node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding, args.paper_max_tokens)
+        ctx = Context(MarginCli(args.cli, procs, node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding, args.paper_max_tokens, drain_timeout=args.drain_timeout)
         sampler, state = Sampler(store), RunState(dropped=gone, dropped_arms=gone_arms)
         for window in args.window:
             log_dir = args.work / "logs" / run_id / f"servers-{window}"
