@@ -7,6 +7,7 @@ The two are never loaded together on the GPU. Each phase starts with the memory 
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from margin_bench.retrieval.longmemeval import Question
 from . import memcheck, paper
 from . import servers as serversmod
 from .askphase import ask_arm
-from .feedphase import FeedJob, feed_job, group_of, read_fed
+from .feedphase import FeedJob, IdleChatStub, feed_job, group_of, read_fed
+from .procs import Managed, pick_port, wait_http
 from .results import Key, Result
 from .runner import ATTEMPTS, Context, guarded
 from .sampler import Sampler
@@ -75,6 +77,16 @@ def job_of(question: Question, mode: int, window: int, arm: str) -> FeedJob | No
     return FeedJob(question, mode, window, group) if group else None
 
 
+def start_idle_chat(ctx: Context, log_dir: Path) -> tuple[IdleChatStub, Managed]:
+    """The features-on feed's idle chat-model stand-in (idle_chat.py): `/slots` says idle, any request to write is refused and logged in `log_dir/idle-chat-requests.jsonl`."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    port = pick_port()
+    log = log_dir / "idle-chat-requests.jsonl"
+    child = ctx.procs.start(f"idle-chat-{port}", [sys.executable, "-m", "margin_bench.e2e.idle_chat", "--port", str(port), "--log", str(log)], cwd=Path(__file__).resolve().parent)
+    wait_http(f"http://127.0.0.1:{port}/health", 30, child.alive)
+    return IdleChatStub(f"http://127.0.0.1:{port}", log), child
+
+
 def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item], state: RunState, mem: MemorySettings, log_dir: Path) -> None:
     """Feed every store the window's unfinished runs need and that is not fed yet; a feed that fails twice drops its question from every arm."""
     jobs: dict[str, tuple[FeedJob, list[tuple[Question, str]]]] = {}  # feed ident -> (the job, every (question, arm) that needs it): questions with one feed_id share one job
@@ -86,11 +98,12 @@ def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item]
         return
     check_memory(spec, "feed", mem, window, ctx.work)
     summary = serversmod.start_summary_server(ctx.procs, spec, spec.summary_ngl, log_dir)
+    idle, idle_proc = start_idle_chat(ctx, log_dir) if ctx.background_jobs else (None, None)
     try:
         for job, users in jobs.values():
             if all((q.id, job.mode, window) in state.dropped for q, _ in users):
                 continue
-            fed, why = feed_job(ctx, job, summary.url)
+            fed, why = feed_job(ctx, job, summary.url, idle)
             print(f"{job.question.id} mode {job.mode} window {window} feed {job.group}: {'fed' if fed else 'FAILED'}", flush=True)
             if not fed:
                 for q, arm in users:  # a failed shared feed drops EVERY question that was to be asked on it
@@ -99,6 +112,8 @@ def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item]
                                            {"qid": q.id, "mode": job.mode, "window": window, "arm": arm, "stage": "feed", "run_id": ctx.run_id, "cli_exit_code": -1,
                                             "stderr_tail": "", "timestamp": _now(), "attempts": why.split("; ")})
     finally:
+        if idle_proc is not None:
+            ctx.procs.stop(idle_proc)
         ctx.procs.stop(summary.managed)
 
 

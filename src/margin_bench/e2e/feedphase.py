@@ -17,13 +17,24 @@ from margin_bench.retrieval.longmemeval import Question
 
 from . import arms as armsmod
 from . import feed as feedmod
+from . import idle_chat
 from .cli import THRESHOLD, CliOutputError, CliRun, CliTimeout, MarginCli
+from .drain import drain
 from .jsonx import as_dict, get_int
 from .product import search_env
 from .redact import portable_argv
 from .results import atomic_write
 from .runner import ATTEMPTS, Context, FeedFailed, compactions_of, failure_text, workspace_flag
 from .storehash import dir_sha256
+
+
+@dataclass(frozen=True)
+class IdleChatStub:
+    """The idle chat-model stand-in of a features-on feed: its URL and the log of the requests it refused."""
+
+    url: str
+    log: Path
+
 
 GROUP_ARM = {"memory": "margin", "floor": "floor", "oracle": "oracle"}  # the arm whose feed the group uses (margin and hybrid feed the same)
 
@@ -80,7 +91,7 @@ def _ingest_all(ctx: Context, cli: MarginCli, built: feedmod.Feed, store_url: st
     return runs
 
 
-def _attempt(ctx: Context, job: FeedJob, summary_url: str) -> dict[str, object]:
+def _attempt(ctx: Context, job: FeedJob, summary_url: str, idle: IdleChatStub | None = None) -> dict[str, object]:
     built = job.built
     folder = ctx.work / "feeds" / job.ident
     built.write(folder)
@@ -89,9 +100,16 @@ def _attempt(ctx: Context, job: FeedJob, summary_url: str) -> dict[str, object]:
     cwd = ctx.work / "scratch" / f"feed-{job.ident}"
     cwd.mkdir(parents=True, exist_ok=True)
     cli = MarginCli(ctx.cli.bin, ctx.procs, ctx.cli.node, cwd, {**ctx.cli.env, **search_env("margin")}, ctx.cli.timeout)  # the feed is words only, whichever arm asks it later
-    stack = cli.start_stack(summary_url, None, ctx.repo, extra=["--data-dir", str(target), "--keep"])
+    stack = cli.start_stack(summary_url, idle.url if idle else None, ctx.repo, extra=["--data-dir", str(target), "--keep"], background_jobs=ctx.background_jobs)
+    drained: dict[str, object] = {}
+    asked_before = idle_chat.requests(idle.log) if idle else 0
     try:
         runs = _ingest_all(ctx, cli, built, stack.url, job.window, folder)
+        if ctx.background_jobs:  # the jobs must finish before the store stops (the tree upgrade is a daemon thread); a timeout is recorded, never a silent pass
+            done = drain(stack.url, [chat for chat, _ in built.ingests], ctx.drain_timeout)
+            drained = {"drain": "ok" if done.ok else "drain_timeout", "drain_s": round(done.seconds, 1), "drain_summarize_calls": done.summarize_calls, "drain_left": done.left}
+            if not done.ok:
+                ctx.store.update_run(["notes", "drain_timeout", job.ident], done.left)
     finally:
         cli.stop_stack(stack)
     ignored = [{k: v for k, v in e.items() if k != "event"} for run in runs for e in run.of_kind("setting_ignored")]
@@ -100,15 +118,16 @@ def _attempt(ctx: Context, job: FeedJob, summary_url: str) -> dict[str, object]:
             "commands": [portable_argv(argv, ctx.work, ctx.repo) for argv in [stack.argv, *(r.argv for r in runs)]],
             "feed_events": sum(len(r.events) for r in runs), "compactions": [c for r in runs for c in compactions_of("feed", r)], "compaction_failed": failed,
             "ms_feed": sum(r.ms for r in runs), "padded": list(built.padded), "names": dict(built.names), "settings_ignored": ignored,
-            "fed_store_sha256": dir_sha256(target)}
+            "fed_store_sha256": dir_sha256(target), **drained,
+            **({"background_jobs": True, "chat_model_requests": idle_chat.requests(idle.log) - asked_before} if idle else {})}  # features-on: how many times the idle stand-in was asked to write (must be 0)
 
 
-def feed_job(ctx: Context, job: FeedJob, summary_url: str) -> tuple[bool, str]:
+def feed_job(ctx: Context, job: FeedJob, summary_url: str, idle: IdleChatStub | None = None) -> tuple[bool, str]:
     """Feed one job, retried once. Returns (fed, why): the marker is written on success, and `why` is the last failure when it did not work."""
     failures: list[str] = []
     for _ in range(ATTEMPTS):
         try:
-            marker = _attempt(ctx, job, summary_url)
+            marker = _attempt(ctx, job, summary_url, idle)
         except (FeedFailed, CliTimeout, CliOutputError, RuntimeError, OSError, ValueError) as error:
             failures.append(f"feed: {failure_text(error, ctx)}")
             print(f"{job.question.id} mode {job.mode} window {job.window} feed {job.group}: attempt failed ({failures[-1][:120]})", flush=True)

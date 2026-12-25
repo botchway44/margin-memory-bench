@@ -24,7 +24,10 @@ import shutil
 import signal
 import socket
 import sys
+import threading
 import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MARKER = ".margin-cli-data"
@@ -78,10 +81,62 @@ def alive(pid: int) -> bool:
     return True
 
 
+def chat_model_idle(url: str) -> bool:
+    """The store's idle probe: GET <chat model>/slots; a model it cannot reach (or no --model) counts as busy."""
+    if not url:
+        return False
+    try:
+        with urllib.request.urlopen(f"{url}/slots", timeout=5) as reply:
+            return all(slot.get("is_processing") is False for slot in json.loads(reply.read()))
+    except (OSError, ValueError):
+        return False
+
+
+def serve_background_jobs(model_url: str) -> int:
+    """`stack --background-jobs on`: the store's two routes the drain uses, with a backlog (FAKE_CLI_PENDING pages, 3 a call, FAKE_CLI_TREE_POLLS polls of a working tree). Pages are summarized
+    only while the chat model is idle (as the real store); FAKE_CLI_NEVER_DRAIN=1 keeps them pending forever. Returns the port."""
+    state = {"pending": int(os.environ.get("FAKE_CLI_PENDING", "5")), "tree": int(os.environ.get("FAKE_CLI_TREE_POLLS", "2"))}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def reply(self, body: dict[str, object]) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            if self.path.startswith("/api/notebook/summarize"):
+                if not chat_model_idle(model_url):
+                    self.reply({"summarized": 0, "pending": None, "failed": False, "skipped": "the chat model is busy or not reachable"})
+                    return
+                if os.environ.get("FAKE_CLI_NEVER_DRAIN") != "1":
+                    state["pending"] = max(0, state["pending"] - 3)
+                self.reply({"summarized": 3, "pending": state["pending"], "failed": False})
+            else:
+                started = state["tree"] > 0
+                self.reply({"nodes": 3, "groups": 0, "started": started})
+
+        def do_GET(self) -> None:
+            state["tree"] = max(0, state["tree"] - 1)
+            self.reply({"nodes": [], "working": state["tree"] > 0})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return int(server.server_address[1])
+
+
 def stack(args: list[str]) -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    if option(args, "--background-jobs") == "on":
+        port = serve_background_jobs(option(args, "--model"))
+    else:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
     folder = Path(option(args, "--data-dir") or Path.cwd() / f"fake-data-{port}")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / MARKER).write_text("fake", encoding="utf-8")

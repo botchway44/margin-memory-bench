@@ -100,11 +100,12 @@ class MarginCli:
         stderr = err_path.read_bytes()[seen:].decode("utf-8", errors="replace")[-4000:] if err_path.is_file() else ""
         return CliRun(command, tuple(argv), code, tuple(events), stderr, int((time.monotonic() - started) * 1000))
 
-    def start_stack(self, summary_url: str, model_url: str | None, repo: Path | None = None, extra: Sequence[str] = ()) -> StackHandle:
+    def start_stack(self, summary_url: str, model_url: str | None, repo: Path | None = None, extra: Sequence[str] = (), background_jobs: bool = False) -> StackHandle:
         """`margin-cli stack`: a throwaway store on a free port; its first stdout line is the `info` event with the URL. Stopped by PID (SIGTERM makes it clean up)."""
         # `--background-jobs off`: the store skips page summaries, tree upgrades and the pin observer. Without it the pin observer waits 20 s for an idle chat model before
         # every long user turn (a quiet store with no chat model is never idle), which made one 16K feed take about two hours. The code-rule pins and the embedding backfill are unchanged.
-        args = ["stack", "--summary-url", summary_url, "--background-jobs", "off", *extra]
+        # `background_jobs=True` (the features-on feed only) needs `model_url` to answer the idle probe (`idle_chat.py`); the ask phase never passes it.
+        args = ["stack", "--summary-url", summary_url, "--background-jobs", "on" if background_jobs else "off", *extra]
         if model_url:
             args += ["--model", model_url]
         if repo is not None:
