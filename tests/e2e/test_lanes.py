@@ -55,7 +55,7 @@ def toy_metric(questions: Mapping[str, Question], side: Path | None) -> Scorer:
 
 def toy_lane(**changes: object) -> Lane:
     base: dict[str, object] = {"name": "toy", "claims": lambda q: q.type.startswith("toy-"), "arms": {"toy-closed": LABEL, "toy-once": "once", "toy-control": "control"}, "prompt": toy_prompt,
-                               "max_tokens": 77, "wanted": toy_wanted, "control": toy_control, "metrics": {"toy": toy_metric}, "revealing": ("toyword",), "revealing_tokens": ("ty",),
+                               "max_tokens": 77, "wanted": toy_wanted, "control": toy_control, "metrics": {"toy": toy_metric}, "revealing": ("toyword", "ty"), "describe": "the toy prompt",
                                "source": lambda settings: "the toy source" if settings.get("variant") == "toy" else None}
     return Lane(**{**base, **changes})  # type: ignore[arg-type]
 
@@ -163,7 +163,7 @@ def test_an_entry_point_that_does_not_return_a_lane_is_refused(monkeypatch: pyte
 def test_revealing_words_and_short_tokens_come_from_the_lanes(toy: Lane) -> None:
     assert paths.revealing_words(Path("/x/a-toyword-b")) == ["toyword"]
     assert paths.revealing_words(Path("/x/a-ty-b")) == ["ty"] and paths.revealing_words(Path("/x/party")) == []  # a short word matches whole tokens only
-    assert paths.revealing_words(Path("/x/lme")) == ["lme"]  # the built-in list is untouched
+    assert paths.revealing_words(Path("/x/lme")) == ["lme"] and paths.revealing_words(Path("/x/helmet")) == [] and paths.revealing_words(Path("/x/margin")) == ["margin"]  # the built-in words follow the same rule
 
 
 def test_the_source_of_a_converted_file_comes_from_the_lane_and_anything_else_is_longmemeval(toy: Lane, tmp_path: Path) -> None:
@@ -247,7 +247,7 @@ def test_a_single_call_arm_records_the_finish_reason_the_thinking_and_the_lanes_
         paper.run_question(ctx, toy_question(), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")
         paper.run_question(ctx, toy_question("t2a"), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")
     got = ResultStore(work).read(Key("t1a", 1, 4096, "toy-closed", False))
-    assert sent == [77, 77] and got["finish_reason"] == "length" and got["exit"] == "length" and got["reasoning_tokens"] == 70 and "max_tokens 77" in str(got["notes"])
+    assert sent == [77, 77] and got["finish_reason"] == "length" and got["exit"] == "length" and got["reasoning_tokens"] == 70 and "max_tokens 77" in str(got["notes"]) and got["notes"][0] == "outside Margin: the toy prompt, toy-closed"
     with ProcessManager(work / "logs") as procs:
         ctx = Context(MarginCli(Path("not-used.js"), procs), procs, ResultStore(work), work, "run-1", "cfg", {"kind": "test"}, False, paper_max_tokens=5)
         paper.run_question(ctx, toy_question("t3a"), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")

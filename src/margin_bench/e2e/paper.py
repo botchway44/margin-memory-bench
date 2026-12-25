@@ -164,7 +164,8 @@ def run_question(ctx: Context, question: Question, window: int, servers: Servers
     limit = limit_for(ctx.paper_max_tokens, question)
     reply = ask(servers.chat_url, text, limit)
     lane = lanes.lane_of(question)
-    outside = f"outside Margin: the {lane.name} lane's single-call prompt, {arm}" if lane is not None else "outside Margin: the paper's dated reader prompt over the evidence sessions"
+    named = (lane.describe or f"the {lane.name} lane's single-call prompt") if lane is not None else ""
+    outside = f"outside Margin: {named}, {arm}" if lane is not None else "outside Margin: the paper's dated reader prompt over the evidence sessions"
     result = Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=started, qid=question.id, qtype=question.type, abstention=question.abstention,
         mode=1, window=window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=reply.answer,
