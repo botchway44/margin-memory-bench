@@ -6,7 +6,7 @@ through ONE `Lane` value, without the runner naming the lane anywhere:
     arms       single-call arms (the prompt goes to the chat server as one message, no store, no tools; like `paper-oracle`): name -> the label used in the tables
     prompt     the exact prompt of one of those arms for one question of the lane (`claims` says which questions are the lane's)
     metrics    scorers for `python -m margin_bench.e2e.score --metric <name>`
-    revealing  words a --work path must not hold (the chat model sees the fed store's path); words of 3 characters or fewer match whole tokens only (`vt`, not `devtools`)
+    revealing  words a --work path must not hold (the chat model sees the fed store's path); a word matches whole tokens only (`vt`, not `devtools`)
     source     the dataset label of a converted file (read from its side.json `settings`)
 
 Everything else a lane needs (the paper-style fit check, once-per-question rules, a control sample, preflight refusals) is an optional field with a default that does nothing.
@@ -43,7 +43,7 @@ class Lane:
     control: Callable[[list[Question], int], frozenset[str]] | None = None  # (the lane's questions, --control-sample) -> the ids the control arms run on
     preflight: Callable[[list[Question], list[str], argparse.Namespace, frozenset[str] | None], str] | None = None  # may raise SystemExit; returns a line to print ('' for none)
     metrics: Mapping[str, MetricFactory] = field(default_factory=dict)
-    revealing: tuple[str, ...] = ()  # words of 3 characters or fewer match only as whole tokens
+    revealing: tuple[str, ...] = ()  # a word matches only as a whole token
     chars_per_token: float | None = None  # the lane's own estimate for its prompts' size (the fit check); None: the runner's 3.5
     package: str = ""  # the installed distribution that offers the lane (its version is recorded in a run's settings)
     describe: str = ""  # how a result file's notes name the lane's prompt ("the Lost in the Middle paper's QA prompt"); default: "the <name> lane's single-call prompt"
@@ -64,6 +64,8 @@ def register(lane: Lane) -> None:
     for arm in lane.arms:
         if not ARM_NAME.fullmatch(arm):
             raise LaneError(f"lane {lane.name!r}: arm name {arm!r} must match {ARM_NAME.pattern} (it becomes a result folder name)")
+    if lane.chars_per_token is not None and lane.chars_per_token <= 0:
+        raise LaneError(f"lane {lane.name!r}: chars_per_token must be above 0, not {lane.chars_per_token}")
     known = _LANES.get(lane.name)
     if known is lane:
         return

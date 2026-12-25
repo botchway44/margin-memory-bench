@@ -21,7 +21,7 @@ from margin_bench.e2e.results import Key, ResultStore
 from margin_bench.e2e.runner import Context
 from margin_bench.e2e.servers import Servers
 from margin_bench.e2e.testing import TINY, load_questions, paper_question
-from margin_bench.retrieval.longmemeval import Question, parse
+from margin_bench.retrieval.longmemeval import DatasetError, Question, parse
 
 from .fakecli_helpers import commands, drive, question, write_questions
 from .test_run import fake_result
@@ -333,7 +333,7 @@ def test_questions_with_one_feed_id_share_one_feed_and_the_oracle_feed_is_never_
 
 
 def test_a_feed_id_must_be_non_empty_text() -> None:
-    with pytest.raises(Exception, match="feed_id"):
+    with pytest.raises(DatasetError, match="feed_id"):
         parse(json.dumps([{**question("a"), "feed_id": ""}]))
 
 
@@ -469,7 +469,7 @@ def test_report_loads_the_installed_lanes(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(lanes, "_LOADED", False)
     try:
         qdir, work = lane_work(tmp_path)
-        assert score.main(["--metric", "toy", "--work", str(work), "--questions", str(qdir / "questions.json")]) == 0 if False else True
+        assert score.main(["--metric", "toy", "--work", str(work), "--questions", str(qdir / "questions.json")]) == 0
         seen: list[tuple[str, ...]] = []
         monkeypatch.setattr(report, "build", lambda *_a, **_k: seen.append(lanes.arm_names()) or {})
         assert report.main(["--work", str(work), "--out", str(tmp_path / "out")]) == 0
@@ -517,7 +517,7 @@ def test_the_settings_record_the_lane_only_when_it_claims_questions(toy: Lane, t
 def test_questions_that_share_a_feed_id_must_share_their_sessions() -> None:
     a, b = {**question("a"), "feed_id": "f"}, {**question("b"), "feed_id": "f"}
     parse(json.dumps([a, b]))  # identical haystacks: fine
-    with pytest.raises(Exception, match="share feed_id"):
+    with pytest.raises(DatasetError, match="share feed_id"):
         parse(json.dumps([a, {**b, "haystack_sessions": [[{"role": "user", "content": "other", "has_answer": False}]], "haystack_session_ids": ["x"], "haystack_dates": ["2024/01/01 (Mon) 09:00"], "answer_session_ids": ["x"]}]))
     flipped = json.loads(json.dumps(b))
     for chat in flipped["haystack_sessions"]:
@@ -542,3 +542,98 @@ def test_a_lane_can_give_its_own_characters_per_token(toy: Lane) -> None:
     assert paper.prompt_tokens(q, "toy-closed") == -(-len(text) // 7) and base == arms.est_tokens(text) and paper.prompt_tokens(q, "toy-closed") < base
     lme = paper_question()
     assert paper.prompt_tokens(lme, "paper-oracle") == arms.est_tokens(paper.prompt(lme))  # other questions keep 3.5
+
+
+# --- a prompt that does not fit is one failed arm, not a refused run ----------------------------------------------------------------------------------------------------------
+
+
+def big_toy_question(qid: str = "t2big") -> dict[str, object]:
+    return {**question(qid, text="x" * 20000), "question_type": "toy-single"}
+
+
+def toy_run_questions(tmp_path: Path) -> Path:
+    return write_questions(tmp_path / "q", [{**question("t1a"), "question_type": "toy-single"}, {**question("t3a"), "question_type": "toy-single"}, big_toy_question()])
+
+
+def test_one_prompt_over_the_window_is_found_and_does_not_stop_the_check(toy: Lane) -> None:
+    qs = [toy_question("t1a"), toy_question("t3a"), parse(json.dumps([big_toy_question()]))[0]]
+    paper.check_single_call(qs, ["toy-closed"], [4096], None)  # the typical prompt fits: no refusal
+    found = paper.find_too_long(qs, ["toy-closed"], [4096], None)
+    assert [(t.qid, t.arm, t.window, t.limit, t.exact) for t in found] == [("t2big", "toy-closed", 4096, 77, False)] and found[0].tokens > 4096
+    record = found[0].record("run1")
+    assert record["reason"] == "prompt_too_long" and record["prompt_tokens"] == found[0].tokens and record["window"] == 4096 and record["stage"] == "fit" and record["arm"] == "toy-closed"
+    with pytest.raises(SystemExit, match="do not fit the window 80"):
+        paper.check_single_call(qs, ["toy-closed"], [80], None)  # a window too small for the typical prompt is still a refusal of the setup
+
+
+def test_a_run_records_the_prompt_that_does_not_fit_as_a_failure_and_goes_on(toy: Lane, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paper, "count_tokens", lambda _url, _text: None)
+    questions = toy_run_questions(tmp_path)
+    assert drive(tmp_path, questions, "--mode", "1", "--window", "4096", "--arm", "toy-closed") == 0
+    out = capsys.readouterr().out
+    work = tmp_path / "work"
+    store = ResultStore(work)
+    assert store.done(Key("t1a", 1, 4096, "toy-closed", False)) and store.done(Key("t3a", 1, 4096, "toy-closed", False)) and not store.done(Key("t2big", 1, 4096, "toy-closed", False))
+    failed = json.loads(store.failed_path(Key("t2big", 1, 4096, "toy-closed", False)).read_text(encoding="utf-8"))
+    assert failed["reason"] == "prompt_too_long" and failed["window"] == 4096 and failed["prompt_tokens"] > 4096 and failed["answer_limit"] == 77
+    assert "1 prompt(s) too long for the window 4096" in out
+    assert outcomes.load(work, "official", "off", 1).failed == {("toy-closed", 1, 4096): ["t2big"]}  # the report counts it
+
+
+def test_a_rerun_does_not_repeat_the_too_long_record_or_count_it_twice(toy: Lane, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(paper, "count_tokens", lambda _url, _text: None)
+    questions = toy_run_questions(tmp_path)
+    args = ["--mode", "1", "--window", "4096", "--arm", "toy-closed"]
+    assert drive(tmp_path, questions, *args) == 0
+    capsys.readouterr()
+    assert drive(tmp_path, questions, *args, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "2 runs, 2 finished, 0 to do" in out and "1 prompt(s) too long" in out
+
+
+def test_the_exact_token_count_of_the_largest_prompts_fails_only_that_arm(toy: Lane, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    counted: list[str] = []
+
+    def count(_url: str, text: str) -> int | None:
+        counted.append(text)
+        return 9999 if text.startswith("TOY[toy-closed] Where") and len(counted) == 1 else 10  # the first counted prompt is truly over, the others fit
+
+    monkeypatch.setattr(paper, "count_tokens", count)
+    questions = write_questions(tmp_path / "q", [{**question("t1a"), "question_type": "toy-single"}, {**question("t3a"), "question_type": "toy-single"}])
+    assert drive(tmp_path, questions, "--mode", "1", "--window", "4096", "--arm", "toy-closed") == 0
+    store = ResultStore(tmp_path / "work")
+    done = [store.done(Key(q, 1, 4096, "toy-closed", False)) for q in ("t1a", "t3a")]
+    assert sorted(done) == [False, True] and len(counted) == 2
+    failed = next(json.loads(store.failed_path(Key(q, 1, 4096, "toy-closed", False)).read_text(encoding="utf-8")) for q in ("t1a", "t3a") if not store.done(Key(q, 1, 4096, "toy-closed", False)))
+    assert failed["reason"] == "prompt_too_long" and failed["prompt_tokens"] == 9999 and failed["exact"] is True
+
+
+def test_the_exact_check_counts_only_the_sixteen_largest_and_skips_when_the_server_cannot_tokenize(toy: Lane) -> None:
+    qs = [parse(json.dumps([{**question(f"t{n:02d}a", text="y" * (100 + n)), "question_type": "toy-single"}]))[0] for n in range(20)]
+    items = [(q, "toy-closed") for q in qs]
+    seen: list[int] = []
+
+    def count(_url: str, text: str) -> int | None:
+        seen.append(len(text))
+        return 5
+
+    assert paper.exact_too_long("http://x", items, 4096, None, count) == [] and len(seen) == 16 and min(seen) > max(len(paper.prompt_for(q, "toy-closed")) for q in qs[:4])
+    assert paper.exact_too_long("http://x", items, 4096, None, lambda _u, _t: None) == []
+    assert paper.count_tokens("http://127.0.0.1:1", "hello", timeout=1.0) is None  # nothing listens: no exact check, no error
+
+
+def test_a_lane_cannot_have_a_zero_or_negative_characters_per_token() -> None:
+    for bad in (0.0, -3.5):
+        with pytest.raises(LaneError, match="chars_per_token"):
+            lanes.register(toy_lane(chars_per_token=bad))
+    assert lanes.lanes() == []
+
+
+def test_two_lanes_claiming_one_question_end_the_run_with_a_clean_refusal(toy: Lane, tmp_path: Path) -> None:
+    lanes.register(Lane(name="twin", claims=lambda q: q.type.startswith("toy-"), arms={"twin-arm": "twin"}, prompt=toy_prompt))
+    try:
+        questions = write_questions(tmp_path / "q", [{**question("t1a"), "question_type": "toy-single"}])
+        with pytest.raises(SystemExit, match="refused to start: .*claimed by 2 lanes"):
+            drive(tmp_path, questions, "--mode", "1", "--window", "4096", "--arm", "toy-closed")
+    finally:
+        lanes.unregister("twin")
