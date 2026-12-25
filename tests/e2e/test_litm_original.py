@@ -471,3 +471,45 @@ def test_a_resume_after_a_paper_failure_still_plans_margin_for_the_same_question
     capsys.readouterr()
     assert drive(tmp_path, path, "--mode", "1", "--window", "16384", "--arm", "margin", "--arm", "paper-full", "--dry-run") == 0
     assert capsys.readouterr().out.splitlines()[0] == "4 runs, 0 finished, 2 to do, 2 dropped (failed twice; --retry-failed runs them again)"
+
+
+def test_the_suffix_arms_ask_the_question_exactly_as_margin_is_asked(single: list[Question]) -> None:
+    q = single[2]
+    docs = [paper.prompt_for(q, "paper-full")]
+    full = paper.prompt_for(q, "paper-full-suffix")
+    assert full.endswith("Question: what is thing number 0? Answer in a few words.\nAnswer:") and full.replace("? Answer in a few words.", "") == docs[0]  # only the question differs
+    assert paper.prompt_for(q, "paper-closedbook-suffix") == "Question: what is thing number 0? Answer in a few words.\nAnswer:"
+    assert paper.prompt_for(q, "paper-full").endswith("Question: what is thing number 0\nAnswer:")  # the bare arms are unchanged
+
+
+def test_the_suffix_arms_refuse_a_longmemeval_question() -> None:
+    from margin_bench.e2e.testing import paper_question
+
+    for arm in paper.SUFFIX_ARMS:
+        with pytest.raises(Exception, match="only for Lost in the Middle"):
+            paper.prompt_for(paper_question(), arm)
+
+
+def test_the_control_sample_is_deterministic_covers_all_five_positions_and_limits_only_the_suffix_arms(data: Path) -> None:
+    entries, _ = orig.load_entries(data)
+    qs = questions_of(orig.single_form(entries[:6])[0])
+    a, b = paper.control_ids(qs, 2), paper.control_ids(list(reversed(qs)), 2)
+    assert a == b and len(a) == 2 and paper.control_ids(qs, 99) == {paper.base_id(q) for q in qs}  # the same two whatever the order; more than exist = all
+    inside = [q for q in qs if paper.base_id(q) in a]
+    assert len(inside) == 10 and [paper.wanted(q, "paper-full-suffix", a) for q in qs].count(True) == 10  # all five positions of each chosen question
+    assert [paper.wanted(q, "paper-closedbook-suffix", a) for q in qs].count(True) == 2  # and the closed-book suffix only at position 0
+    assert all(paper.wanted(q, "paper-full", a) for q in qs) and [paper.wanted(q, "paper-full-suffix", None) for q in qs].count(True) == 30  # other arms and "no control sample" are not limited
+
+
+def test_the_suffix_arms_run_through_the_runner_with_a_control_sample(tmp_path: Path, data: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    entries, _ = orig.load_entries(data)
+    rows, _side, _ = orig.single_form(entries[:4])
+    path = tmp_path / "questions.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    args = ["--mode", "1", "--window", "16384", "--arm", "paper-full-suffix", "--arm", "paper-closedbook-suffix", "--control-sample", "2"]
+    assert drive(tmp_path, path, *args) == 0
+    results = sorted(p.relative_to(tmp_path / "work" / "results") for p in (tmp_path / "work" / "results").rglob("*.json"))
+    assert len([p for p in results if p.parts[-2] == "paper-full-suffix"]) == 10 and len([p for p in results if p.parts[-2] == "paper-closedbook-suffix"]) == 2
+    capsys.readouterr()
+    assert drive(tmp_path, path, *args, "--dry-run") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "12 runs, 12 finished, 0 to do"

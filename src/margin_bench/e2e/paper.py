@@ -16,6 +16,7 @@ from the fed turns (the user turns ARE the paper's `Document [k](Title: ...) tex
 from __future__ import annotations
 
 import json
+import random
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -50,8 +51,10 @@ def prompt(question: Question) -> str:
     return TEMPLATE.format(history_string(question), question.date, question.text)
 
 
-PAPER_ARMS = ("paper-oracle", "paper-closedbook", "paper-full")
-LITM_ARMS = ("paper-closedbook", "paper-full")  # the two arms that exist only for Lost in the Middle
+PAPER_ARMS = ("paper-oracle", "paper-closedbook", "paper-full", "paper-closedbook-suffix", "paper-full-suffix")
+LITM_ARMS = ("paper-closedbook", "paper-full", "paper-closedbook-suffix", "paper-full-suffix")  # the arms that exist only for Lost in the Middle
+SUFFIX_ARMS = ("paper-closedbook-suffix", "paper-full-suffix")  # the suffix control: the same prompt, but the question is asked as Margin's arms ask it, `<q>? Answer in a few words.`
+ONCE_PER_QUESTION = ("paper-closedbook", "paper-oracle", "paper-closedbook-suffix")  # the same prompt at all five positions: run for the position-0 id only
 
 
 def is_litm(question: Question) -> bool:
@@ -60,11 +63,11 @@ def is_litm(question: Question) -> bool:
 
 def litm_prompt(question: Question, arm: str) -> str:
     """The paper's prompt for one Lost in the Middle question: closed book, the gold document alone, or every document of the feed in order."""
-    bare = litm.bare_question(question.text)
-    if arm == "paper-closedbook":
+    bare = question.text if arm in SUFFIX_ARMS else litm.bare_question(question.text)  # the suffix arms ask exactly what Margin's arms ask
+    if arm in ("paper-closedbook", "paper-closedbook-suffix"):
         return litm.fill_closedbook(bare)
     documents = [(t.content, t.has_answer) for s in question.sessions for t in s.turns if t.role == "user"]
-    if arm == "paper-full":
+    if arm in ("paper-full", "paper-full-suffix"):
         return litm.fill_qa(bare, [d for d, _ in documents])
     gold = [d for d, flag in documents if flag]
     if len(gold) != 1:
@@ -72,9 +75,23 @@ def litm_prompt(question: Question, arm: str) -> str:
     return litm.fill_qa(bare, [litm.DOCUMENT.sub("Document [1]", gold[0], count=1)])  # the oracle file holds that one passage as Document [1]
 
 
-def wanted(question: Question, arm: str) -> bool:
-    """Is this (question, paper arm) worth a call? The closed-book and the oracle prompts are the same at all five positions of a Lost in the Middle question, so they run once, for the position-0 id."""
-    return not (arm in ("paper-closedbook", "paper-oracle") and question.type == "nq-single" and not question.id.endswith("-p00"))
+def base_id(question: Question) -> str:
+    """The id of the NQ question behind a single-form feed (`lo-q0012-p09` -> `lo-q0012`); any other id is its own."""
+    return question.id[:-4] if question.type == "nq-single" else question.id
+
+
+def control_ids(questions: list[Question], count: int) -> frozenset[str]:
+    """`count` questions (all five positions of each) for the suffix control, chosen by a fixed seed from the ones given, so every invocation selects the same ones."""
+    bases = sorted({base_id(q) for q in questions if is_litm(q)})
+    return frozenset(random.Random("suffix-control").sample(bases, min(count, len(bases))))
+
+
+def wanted(question: Question, arm: str, control: frozenset[str] | None = None) -> bool:
+    """Is this (question, paper arm) worth a call? The closed-book and the oracle prompts are the same at all five positions of a Lost in the Middle question, so they run once, for the position-0
+    id. The suffix control runs only for the questions of `control` when one is given (`--control-sample`)."""
+    if arm in ONCE_PER_QUESTION and question.type == "nq-single" and not question.id.endswith("-p00"):
+        return False
+    return not (arm in SUFFIX_ARMS and control is not None and base_id(question) not in control)
 
 
 def prompt_tokens(question: Question, arm: str) -> int:

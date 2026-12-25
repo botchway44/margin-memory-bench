@@ -1,7 +1,7 @@
 """`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
 
     python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
-        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle|paper-closedbook|paper-full --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle|paper-closedbook|paper-full|paper-closedbook-suffix|paper-full-suffix --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
 
 `--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
 """
@@ -72,6 +72,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--chat-tools", default=",".join(asktools.DEFAULT), help="the chat model's llama-server tools in the ask phase (default: the plan's three read-only file tools; 'none' offers no file tool). A write or shell tool is refused")
     p.add_argument("--paper-max-tokens", type=int, default=None, help="answer limit of the paper-style arms (default: the Lost in the Middle paper's 100, 4096 for LongMemEval); a thinking model needs more than 100")
+    p.add_argument("--control-sample", type=int, default=None, help="the suffix control arms (paper-full-suffix, paper-closedbook-suffix) run for this many questions, all five positions of each, chosen by a fixed seed from the questions given")
     p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
@@ -114,7 +115,7 @@ def install_signal_handlers() -> None:
         signal.signal(number, _terminate)
 
 
-def check_litm(questions: list[Question], arms: list[str], args: argparse.Namespace) -> str:
+def check_litm(questions: list[Question], arms: list[str], args: argparse.Namespace, control: frozenset[str] | None = None) -> str:
     """The refusals and notes of a Lost in the Middle run; returns a line to print ('' for any other dataset)."""
     litm = [q for q in questions if paper.is_litm(q)]
     if not litm:
@@ -126,7 +127,7 @@ def check_litm(questions: list[Question], arms: list[str], args: argparse.Namesp
         raise SystemExit("the paper-style arms do not depend on the window: run them in ONE invocation at one window (they are keyed by window, so a second window would repeat every call)")
     limit = args.paper_max_tokens if args.paper_max_tokens is not None else paper.LITM_MAX_TOKENS
     for arm in wanted:
-        needs = [(paper.prompt_tokens(q, arm), q.id) for q in litm if paper.wanted(q, arm)]
+        needs = [(paper.prompt_tokens(q, arm), q.id) for q in litm if paper.wanted(q, arm, control)]
         worst = max(needs, default=(0, ""))
         for window in args.window:
             over = sum(1 for n, _ in needs if n + limit > window)
@@ -134,8 +135,8 @@ def check_litm(questions: list[Question], arms: list[str], args: argparse.Namesp
                 raise SystemExit(f"{arm}: {over} of {len(needs)} prompts plus the answer limit of {limit} tokens do not fit the window {window} (the largest, {worst[1]}, is about {worst[0]} tokens): use a larger --window or a smaller --paper-max-tokens")
     if "floor" in arms and any(q.type == "nq-single" for q in litm):
         print("note: `floor` is the same feed as `margin` in the single form whenever the window holds it (about 4K tokens): it adds nothing there", file=sys.stderr)
-    skipped = sum(1 for q in litm for a in wanted if not paper.wanted(q, a))
-    return f"{skipped} paper-closedbook/paper-oracle call(s) left out: they are the same at all five positions, so they run once per question (the position-0 id)" if skipped else ""
+    skipped = sum(1 for q in litm for a in wanted if not paper.wanted(q, a, control))
+    return f"{skipped} paper-arm call(s) left out: closed book and oracle are the same at all five positions, so they run once per question (the position-0 id); the suffix control runs only for the --control-sample questions" if skipped else ""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -162,10 +163,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.order == "reverse":
         questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
         arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
-    litm_arms = check_litm(questions, arms, args)
+    control = paper.control_ids(questions, args.control_sample) if args.control_sample is not None else None
+    litm_arms = check_litm(questions, arms, args, control)
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
-    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if paper.wanted(q, a)]
+    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if paper.wanted(q, a, control)]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
     records = [] if args.retry_failed else store.failed_records()
     gone: set[tuple[str, int, int]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in records if get_str(r, "arm") not in paper.PAPER_ARMS}  # per (question, mode, window) cell
