@@ -4,11 +4,13 @@ path and `--version` text), the sha256 of the dataset file, and where LongMemEva
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from . import lanes
 from .judge.prompts import COMMIT as LME_COMMIT
 from .judge.prompts import SOURCE_URL
 from .redact import portable
@@ -36,8 +38,23 @@ def llama_server_info(runner: Runner = run_version, which: Callable[[str], str |
     return {"path": portable(str(Path(found).resolve())), "version": runner([found, "--version"])}
 
 
+def dataset_source(path: Path) -> str:
+    """Where the questions come from: a file a lane's converter wrote has a `side.json` beside it whose `settings` the lane recognises (lanes.py); any other file is LongMemEval."""
+    side = path.parent / "side.json"
+    if side.is_file():
+        try:
+            data = json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return LME_SOURCE
+        settings = data.get("settings") if isinstance(data, dict) else None
+        found = lanes.source_of(settings) if isinstance(settings, dict) else None
+        if found is not None:
+            return found
+    return LME_SOURCE
+
+
 def dataset_info(path: Path, cache: Path) -> dict[str, str]:
-    return {"file": path.name, "sha256": sha256_cached(path, cache), "source": LME_SOURCE}
+    return {"file": path.name, "sha256": sha256_cached(path, cache), "source": dataset_source(path)}
 
 
 def text_sha256(text: str) -> str:

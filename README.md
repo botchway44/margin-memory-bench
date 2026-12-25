@@ -60,6 +60,10 @@ python -m margin_bench.e2e.run --cli $MARGIN_CLI --work <neutral folder outside 
 
 followed by `margin_bench.e2e.judge_run` and `margin_bench.e2e.report`. The runner refuses a `--work` folder inside a git checkout or whose path hints at the benchmark (the model reads that path), so use something like `~/w/a`. Plan: [`docs/plans/longmemeval-adapter.md`](docs/plans/longmemeval-adapter.md).
 
+## Other benchmarks on this runner (lanes)
+
+The runner is LongMemEval-only until a package registers a "lane" (`src/margin_bench/e2e/lanes.py`): single-call arms with their prompts, metrics for `python -m margin_bench.e2e.score --metric <name>`, words a work path must not hold, and a dataset label. A package offers its lane through the entry point group `margin_bench.lanes`; installing it is enough. Questions that share one fed history carry the same `feed_id` in the converted file. The long-context benchmarks (Lost in the Middle, RULER, NoLiMa) live in a separate repository built on this runner.
+
 ## Layout
 
 | Path | What |

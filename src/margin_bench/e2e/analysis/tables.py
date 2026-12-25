@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from ..arms import REFERENCE_ARMS
+from .. import lanes
+from ..arms import is_reference
 from . import drops
 from .outcomes import ORACLE_WINDOW, Outcome, Outcomes, cell, live_of
 from .stats import MIN_GAP, Interval, bootstrap, recovery, recovery_gap, recovery_point
@@ -13,6 +14,15 @@ from .stats import MIN_GAP, Interval, bootstrap, recovery, recovery_gap, recover
 LABELS = {"margin": "Margin-FTS5", "hybrid": "Margin-hybrid", "floor": "floor (no memory)", "oracle": "oracle (Margin, evidence only)", "paper-oracle": "oracle (paper prompt, dated; outside Margin)"}
 GAP_HEAD = "gap (oracle - floor, questions)"
 ARM_ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle")
+
+
+def arm_order() -> tuple[str, ...]:
+    """The built-in arms, then the single-call arms of the installed lanes (lanes.py)."""
+    return (*ARM_ORDER, *lanes.arm_names())
+
+
+def label(arm: str) -> str:
+    return {**LABELS, **lanes.labels()}[arm]
 
 
 def md(header: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
@@ -33,7 +43,7 @@ def window_label(window: int) -> str:
 
 
 def modes_present(outcomes: Outcomes) -> list[int]:
-    return sorted({k[1] for k in outcomes.cells if k[0] not in REFERENCE_ARMS})
+    return sorted({k[1] for k in outcomes.cells if not is_reference(k[0])})
 
 
 def windows_present(outcomes: Outcomes) -> list[int]:
@@ -45,12 +55,12 @@ def t1(outcomes: Outcomes) -> str:
     for mode in modes_present(outcomes) or [1]:
         windows = windows_present(outcomes)
         rows: list[list[object]] = []
-        for arm in ARM_ORDER:
+        for arm in arm_order():
             cells = [frac(outcomes.get(cell(arm, mode, w))) for w in windows]
             extra = [w for w in sorted({k[2] for k in outcomes.cells if k[0] == arm}) if w not in windows]
             if all(c == "-" for c in cells) and not extra:
                 continue
-            rows.append([LABELS[arm], *cells, ", ".join(f"{window_label(w)}: {frac(outcomes.get(cell(arm, mode, w)))}" for w in extra) or "-"])
+            rows.append([label(arm), *cells, ", ".join(f"{window_label(w)}: {frac(outcomes.get(cell(arm, mode, w)))}" for w in extra) or "-"])
         out.append(f"### Mode {mode}\n\n" + md(["arm", *(window_label(w) for w in windows), "other windows"], rows))
     out.append(dropped_block(outcomes))
     return "\n".join(out)
@@ -104,7 +114,7 @@ def t2(outcomes: Outcomes, oracle_window: int = ORACLE_WINDOW, min_gap: int = MI
                 if not t.qids:
                     continue
                 point, span = recovery_cells(t, min_gap)
-                rows.append([mode, LABELS[arm], window_label(w), len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span, recovery_gap(t.floor, t.oracle)])
+                rows.append([mode, label(arm), window_label(w), len(t.qids), _acc(t.floor), _acc(t.arm), _acc(t.oracle), point, span, recovery_gap(t.floor, t.oracle)])
     head = ["## T2. Recovery = (Margin - floor) / (oracle - floor)\n",
             (f"Recovery needs a gap (oracle minus floor) of at least {min_gap} questions; below that the cell says 'too small to say'. Oracle = Margin fed only the evidence sessions, at {window_label(oracle_window)}. Floor = the window alone, at the same window as the arm. Questions in all three cells only; "
              "95% bootstrap interval, 10,000 resamples, seed 20261217.\n")]

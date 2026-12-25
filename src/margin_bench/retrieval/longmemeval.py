@@ -46,6 +46,12 @@ class Question:
     abstention: bool
     gold: frozenset[str]  # ids of the sessions that hold the answer
     sessions: tuple[Session, ...]
+    feed_id: str | None = None  # questions with the same feed_id share ONE fed history (the sessions are identical); each is still asked on its own copy of it
+
+    @property
+    def feed_key(self) -> str:
+        """What names the fed store: the shared feed id when there is one, else the question id."""
+        return self.feed_id or self.id
 
     def user_evidence(self) -> bool:
         """Does any USER turn carry the evidence flag? The official script scores only such questions (see `paper_gold`)."""
@@ -122,6 +128,9 @@ def _question(raw: object, index: int) -> Question:
     if missing:
         raise DatasetError(f"{where}: answer session(s) not in the haystack: {sorted(missing)}")
     answer = raw.get("answer")
+    feed_id = raw.get("feed_id")
+    if feed_id is not None and (not isinstance(feed_id, str) or not feed_id):
+        raise DatasetError(f"{where}: 'feed_id' must be non-empty text when present")
     return Question(
         id=qid,
         type=_str(raw, "question_type", where),
@@ -131,7 +140,13 @@ def _question(raw: object, index: int) -> Question:
         abstention=qid.endswith("_abs"),
         gold=gold,
         sessions=tuple(sessions),
+        feed_id=feed_id,
     )
+
+
+def _fed(question: Question) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """What is fed of a question's haystack: each session's date and its turns' role and text (ids and the evidence flags differ between the questions of a shared feed and are never fed)."""
+    return tuple((s.date, tuple((t.role, t.content) for t in s.turns)) for s in question.sessions)
 
 
 def parse(text: str) -> list[Question]:
@@ -141,6 +156,12 @@ def parse(text: str) -> list[Question]:
     questions = [_question(item, i) for i, item in enumerate(data)]
     if len({q.id for q in questions}) != len(questions):
         raise DatasetError("a question_id appears twice")
+    first: dict[str, Question] = {}
+    for q in questions:
+        if q.feed_id is not None:
+            other = first.setdefault(q.feed_id, q)
+            if _fed(other) != _fed(q):
+                raise DatasetError(f"questions {other.id} and {q.id} share feed_id {q.feed_id!r} but their sessions differ: one feed is fed once and asked for both")
     return questions
 
 

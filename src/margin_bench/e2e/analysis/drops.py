@@ -6,11 +6,16 @@ dropped is printed beside the accuracies (T1) and in failures.md, per arm and (m
 
 from __future__ import annotations
 
-from ..arms import REFERENCE_ARMS
+from .. import lanes
+from ..arms import is_reference
 from .outcomes import Cell, Outcomes, cell
 
 WARN_GAP = 3
 ORDER = ("floor", "margin", "hybrid", "oracle", "paper-oracle")
+
+
+def order() -> tuple[str, ...]:
+    return (*ORDER, *lanes.arm_names())
 
 
 def share(outcomes: Outcomes, key: Cell) -> str:
@@ -22,14 +27,14 @@ def share(outcomes: Outcomes, key: Cell) -> str:
 def cells_of(outcomes: Outcomes) -> list[tuple[int, int]]:
     """Every (mode, window) that any arm has a result or a drop in (a reference arm counts as Mode 1)."""
     keys = set(outcomes.cells) | set(outcomes.failed) | set(outcomes.attempted)
-    return sorted({(1 if arm in REFERENCE_ARMS else mode, window) for arm, mode, window in keys}, key=lambda mw: (mw[0], mw[1]))
+    return sorted({(1 if is_reference(arm) else mode, window) for arm, mode, window in keys}, key=lambda mw: (mw[0], mw[1]))
 
 
 def warnings(outcomes: Outcomes) -> list[str]:
     """One line per (mode, window) where the most-dropped arm lost WARN_GAP or more questions more than the least-dropped arm."""
     lines: list[str] = []
     for mode, window in cells_of(outcomes):
-        counts = {arm: len(outcomes.failed.get(cell(arm, mode, window), [])) for arm in ORDER if outcomes.attempted_of(cell(arm, mode, window))}
+        counts = {arm: len(outcomes.failed.get(cell(arm, mode, window), [])) for arm in order() if outcomes.attempted_of(cell(arm, mode, window))}
         if len(counts) < 2:
             continue
         top, low = max(counts, key=lambda a: counts[a]), min(counts, key=lambda a: counts[a])
@@ -43,9 +48,9 @@ def table(outcomes: Outcomes) -> list[list[str]]:
     """Rows `[arm, mode, window, share]` for every arm and cell that has an attempt."""
     rows: list[list[str]] = []
     for mode, window in cells_of(outcomes):
-        for arm in ORDER:
+        for arm in order():
             key = cell(arm, mode, window)
-            if outcomes.attempted_of(key) and (arm not in REFERENCE_ARMS or mode == 1):
+            if outcomes.attempted_of(key) and (not is_reference(arm) or mode == 1):
                 rows.append([arm, str(mode), f"{window // 1024}K", share(outcomes, key)])
     return rows
 
@@ -54,9 +59,9 @@ def ended_table(outcomes: Outcomes) -> list[list[str]]:
     """Rows `[arm, mode, window, ended early / answers]`: runs that stopped at the turn limit, in a loop or stalled, per cell. Empty when there are none."""
     rows: list[list[str]] = []
     for mode, window in cells_of(outcomes):
-        for arm in ORDER:
+        for arm in order():
             key = cell(arm, mode, window)
             n = outcomes.ended.get(key, 0)
-            if n and (arm not in REFERENCE_ARMS or mode == 1):
+            if n and (not is_reference(arm) or mode == 1):
                 rows.append([arm, str(mode), f"{window // 1024}K", f"{n}/{outcomes.attempted_of(key)}"])
     return rows

@@ -13,6 +13,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import lanes
 from .analysis import comparisons, drops, outcomes, power, snapshots, tables, tables_cost
 from .analysis.stats import MIN_GAP
 from .jsonx import as_list, as_str, parse_object
@@ -68,6 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--min-gap", type=int, default=MIN_GAP, help="smallest oracle - floor gap (questions) for which a recovery is printed (default 5)")
     p.add_argument("--oracle-window", type=int, default=outcomes.ORACLE_WINDOW)
     args = p.parse_args(argv)
+    lanes.load_installed()  # the arms of installed lanes belong in the tables
     found = outcomes.load(args.work, args.label, args.background_jobs)
     files = build(found, read_ids(args.secondary), args.hand_labels, args.oracle_window, args.min_gap)
     args.out.mkdir(parents=True, exist_ok=True)
