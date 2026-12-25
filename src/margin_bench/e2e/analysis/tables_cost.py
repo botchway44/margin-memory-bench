@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..judge import agreement, handlabel
 from .outcomes import Outcomes, calls_of, cost_of, evidence_tool_of
-from .tables import ARM_ORDER, LABELS, md, window_label
+from .tables import arm_order, label, md, window_label
 
 
 def _is_search(name: str) -> bool:
@@ -15,7 +15,7 @@ def _is_search(name: str) -> bool:
 
 def t5(outcomes: Outcomes) -> str:
     rows: list[list[object]] = []
-    for key in sorted(outcomes.cells, key=lambda k: (ARM_ORDER.index(k[0]) if k[0] in ARM_ORDER else 99, k[1], k[2])):
+    for key in sorted(outcomes.cells, key=lambda k: (arm_order().index(k[0]) if k[0] in arm_order() else 99, k[1], k[2])):
         arm, mode, window = key
         results = [o.result for o in outcomes.cells[key].values()]
         calls = [calls_of(r) for r in results]
@@ -27,7 +27,7 @@ def t5(outcomes: Outcomes) -> str:
         found = [t for t in tools if t]
         by_tool = ", ".join(f"{t}: {found.count(t)}" for t in sorted(set(found))) or "-"
         evidence = f"{len(found)}/{len(tools)} ({by_tool})" if tools else "not measured"
-        rows.append([LABELS.get(arm, arm), mode, window_label(window), n, f"{any_search}/{n}", f"{searches / n:.2f}", f"{sum(len(c) for c in calls) / n:.2f}", refused, evidence])
+        rows.append([(label(arm) if arm in arm_order() else arm), mode, window_label(window), n, f"{any_search}/{n}", f"{searches / n:.2f}", f"{sum(len(c) for c in calls) / n:.2f}", refused, evidence])
     header = ["arm", "mode", "window", "n", "questions that searched", "searches per question", "tool calls per question", "refused calls", "evidence found by a tool"]
     note = ("The last column counts the questions where a tool result held evidence text (`evidence_tool` in the result file, by tool name), out of the questions measured; "
             "the rest were answered from the window or the evidence was not found. Definition and limits: margin_bench/e2e/evidence.py.\n")
@@ -36,7 +36,7 @@ def t5(outcomes: Outcomes) -> str:
 
 def t6(outcomes: Outcomes) -> str:
     rows: list[list[object]] = []
-    for key in sorted(outcomes.cells, key=lambda k: (ARM_ORDER.index(k[0]) if k[0] in ARM_ORDER else 99, k[1], k[2])):
+    for key in sorted(outcomes.cells, key=lambda k: (arm_order().index(k[0]) if k[0] in arm_order() else 99, k[1], k[2])):
         arm, mode, window = key
         results = [o.result for o in outcomes.cells[key].values()]
         n = len(results)
@@ -45,7 +45,7 @@ def t6(outcomes: Outcomes) -> str:
         compactions = sum(len(c) for r in results if isinstance(c := r.get("compactions"), list))
         failed = sum(v for r in results if isinstance(v := r.get("compaction_failed"), int))
         flagged = sum(1 for r in results if r.get("cli_exit_code") == 5)
-        rows.append([LABELS.get(arm, arm), mode, window_label(window), n, f"{feed:.2f}", f"{ask:.2f}", f"{compactions / n:.1f}", failed, flagged])
+        rows.append([(label(arm) if arm in arm_order() else arm), mode, window_label(window), n, f"{feed:.2f}", f"{ask:.2f}", f"{compactions / n:.1f}", failed, flagged])
     unjudged = sum(len(v) for v in outcomes.unjudged.values())
     tail = f"\n{unjudged} result file(s) have no judge verdict yet and are left out of every table.\n" if unjudged else ""
     return "## T6. Cost\n\nMean minutes per question per stage; compactions per question; summary failures (a failed compaction, CLI exit 5).\n\n" + (

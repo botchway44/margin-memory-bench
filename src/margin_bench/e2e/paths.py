@@ -5,17 +5,19 @@ folders: the hash of each dumped request body after the work folder is replaced 
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
+from . import lanes
 from .redact import portable
 
 REVEALING = ("margin", "bench", "lme", "pilot", "longmemeval", "oracle", "floor", "hybrid")
 
 
 def revealing_words(path: Path) -> list[str]:
-    """The words of REVEALING that appear (any case) in `path` as given or once resolved, in REVEALING's order."""
+    """The words of REVEALING (and of the installed lanes, lanes.py) that appear (any case) in `path` as given or once resolved, in that order; a lane's short words match only as whole tokens."""
     text = str(path).lower() + (f"\0{path.expanduser().resolve()}".lower() if path.expanduser().is_absolute() else "")
-    return [word for word in REVEALING if word in text]
+    return [word for word in (*REVEALING, *lanes.revealing()) if word in text] + [word for word in lanes.revealing_tokens() if re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text)]
 
 
 def normalised_request_hashes(dump: Path, work: Path, repo: Path | None = None) -> list[str]:

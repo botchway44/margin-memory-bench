@@ -46,6 +46,12 @@ class Question:
     abstention: bool
     gold: frozenset[str]  # ids of the sessions that hold the answer
     sessions: tuple[Session, ...]
+    feed_id: str | None = None  # questions with the same feed_id share ONE fed history (the sessions are identical); each is still asked on its own copy of it
+
+    @property
+    def feed_key(self) -> str:
+        """What names the fed store: the shared feed id when there is one, else the question id."""
+        return self.feed_id or self.id
 
     def user_evidence(self) -> bool:
         """Does any USER turn carry the evidence flag? The official script scores only such questions (see `paper_gold`)."""
@@ -122,6 +128,9 @@ def _question(raw: object, index: int) -> Question:
     if missing:
         raise DatasetError(f"{where}: answer session(s) not in the haystack: {sorted(missing)}")
     answer = raw.get("answer")
+    feed_id = raw.get("feed_id")
+    if feed_id is not None and (not isinstance(feed_id, str) or not feed_id):
+        raise DatasetError(f"{where}: 'feed_id' must be non-empty text when present")
     return Question(
         id=qid,
         type=_str(raw, "question_type", where),
@@ -131,6 +140,7 @@ def _question(raw: object, index: int) -> Question:
         abstention=qid.endswith("_abs"),
         gold=gold,
         sessions=tuple(sessions),
+        feed_id=feed_id,
     )
 
 

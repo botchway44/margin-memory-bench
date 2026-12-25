@@ -22,6 +22,7 @@ from dataclasses import replace
 from margin_bench.retrieval.longmemeval import Question
 
 from . import feed as feedmod
+from . import lanes
 from .feed import Feed, Line, parse_date_ms
 
 ARMS = ("margin", "hybrid", "hybrid-product", "floor", "oracle", "paper-oracle")
@@ -86,7 +87,7 @@ def _jsonl(rows: list[dict[str, object]]) -> str:
 
 
 def floor_feed(question: Question, window: int, overhead: int = FLOOR_OVERHEAD_TOKENS) -> Feed:
-    chat = feedmod.neutral_tag(question.id, "floor")
+    chat = feedmod.neutral_tag(question.feed_key, "floor")
     kept = floor_pairs(question, window, overhead)
     padded = tuple(feedmod.mode1_lines(question)[1])
     if not kept:
@@ -112,16 +113,21 @@ def oracle_question(question: Question) -> Question:
     kept = tuple(s for s in question.sessions if s.id in question.gold)
     if not kept:
         raise ArmError(f"{question.id}: none of the answer sessions is in the haystack")
-    return replace(question, sessions=kept)
+    return replace(question, sessions=kept, feed_id=None)  # each question's evidence differs, so the oracle feed is never shared
+
+
+def is_reference(arm: str) -> bool:
+    """Does the arm run once, as Mode 1? The built-in reference arms and every single-call arm a lane registered (lanes.py)."""
+    return arm in REFERENCE_ARMS or arm in lanes.arm_names()
 
 
 def uses_modes(arm: str) -> tuple[int, ...]:
     """The Modes an arm can run in: both for margin and hybrid, Mode 1 only for the reference arms."""
     if arm in MEMORY_ARMS:
         return (1, 2)
-    if arm in REFERENCE_ARMS:
+    if is_reference(arm):
         return (1,)
-    raise ArmError(f"unknown arm {arm!r}; arms are {ARMS}")
+    raise ArmError(f"unknown arm {arm!r}; arms are {lanes.all_arms()}")
 
 
 def feed_for(question: Question, mode: int, window: int, arm: str) -> Feed:

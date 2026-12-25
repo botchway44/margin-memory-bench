@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..arms import REFERENCE_ARMS
+from ..arms import is_reference
 from ..jsonx import ShapeError, as_dict, get_int, get_str
 
 ORACLE_WINDOW = 65_536  # the plan fixes the oracle at 64K
@@ -35,7 +35,7 @@ Cell = tuple[str, int, int]  # (arm, mode, window)
 
 def cell(arm: str, mode: int, window: int) -> Cell:
     """The key of an arm's results: a reference arm is always Mode 1."""
-    return (arm, 1 if arm in REFERENCE_ARMS else mode, window)
+    return (arm, 1 if is_reference(arm) else mode, window)
 
 
 @dataclass
@@ -78,7 +78,7 @@ class Outcomes:
         return sorted({k[0] for k in self.cells})
 
     def windows(self, arm: str, mode: int) -> list[int]:
-        return sorted({k[2] for k in self.cells if k[0] == arm and k[1] == (1 if arm in REFERENCE_ARMS else mode)})
+        return sorted({k[2] for k in self.cells if k[0] == arm and k[1] == (1 if is_reference(arm) else mode)})
 
 
 def accuracy(outcomes: dict[str, Outcome]) -> float | None:

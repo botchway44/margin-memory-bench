@@ -75,6 +75,8 @@ class Result:
     snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)
     fed_store_sha256: str = ""  # hash of the fed folder itself, after the feed
     request_hashes_normalised: list[str] = field(default_factory=list)  # the same bodies hashed with the work folder replaced by $WORK: equal across repeats in different folders
+    finish_reason: str = ""  # single-call arms: why the server stopped (`stop`, or `length` = the answer limit was reached, often inside the thinking); "" for the Margin arms and older files (not written when empty)
+    reasoning_tokens: int = 0  # single-call arms: thinking tokens (from the server's usage when it reports them, else estimated from `reasoning_content` at 3.5 characters a token); not written when 0
     ended_early: bool = False  # run_end exit was turn_limit, loop or stalled: a model outcome, scored by the judge as printed (usually wrong), never retried or dropped
     answer_final: bool | None = None  # the `final` field of the CLI's answer event (true: a real final answer, false: the last text before a stop); None when the CLI does not send it
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
@@ -90,6 +92,17 @@ def atomic_write(path: Path, text: str) -> None:
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temp.write_text(text, encoding="utf-8")
     os.replace(temp, path)
+
+
+LANE_FIELDS = {"finish_reason": "", "reasoning_tokens": 0}  # fields only single-call arms fill: left out of the file while they hold their default, so a LongMemEval result file keeps the bytes it always had
+
+
+def _record(result: Result) -> dict[str, object]:
+    row = asdict(result)
+    for name, default in LANE_FIELDS.items():
+        if row.get(name) == default:
+            del row[name]
+    return row
 
 
 class ResultStore:
@@ -152,7 +165,7 @@ class ResultStore:
 
     def write(self, key: Key, result: Result) -> Path:
         path = self.path(key)
-        atomic_write(path, json.dumps(asdict(result), indent=1, ensure_ascii=False) + "\n")
+        atomic_write(path, json.dumps(_record(result), indent=1, ensure_ascii=False) + "\n")
         self.clear_failed(key)
         return path
 

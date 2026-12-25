@@ -1,7 +1,7 @@
 """`python -m margin_bench.e2e.run`: feed LongMemEval questions through margin-cli and write one result file per question and arm.
 
     python -m margin_bench.e2e.run --cli <margin-cli>/dist/bin.js --work <folder outside the repo> --questions <longmemeval.json> --mode 1 --window 16384 \
-        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
+        --arm margin|hybrid|hybrid-product|floor|oracle|paper-oracle[|a lane's arm] --background-jobs off [--ids q1,q2] [--servers fake --script script.json | --servers real] [--dry-run]
 
 `--dry-run` lists what would run and what is already done; it starts nothing. A killed run is started again with the same command: finished files are skipped.
 """
@@ -23,7 +23,7 @@ from margin_bench.retrieval.longmemeval import Question, load
 from margin_bench.retrieval.models import MODELS
 
 from . import arms as armsmod
-from . import asktools, buildinfo, memcheck, paths, provenance
+from . import asktools, buildinfo, lanes, memcheck, paper, paths, provenance
 from . import servers as serversmod
 from .arms import ARMS, MEMORY_ARMS
 from .cli import MarginCli
@@ -42,13 +42,14 @@ from .servers import ServerSpec
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    lanes.load_installed()  # the arms of installed lanes (lanes.py) are offered beside the built-in ones
     p = argparse.ArgumentParser(prog="margin_bench.e2e.run", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cli", type=Path, default=Path(os.environ[margin.CLI_ENV]) if os.environ.get(margin.CLI_ENV) else None, required=not os.environ.get(margin.CLI_ENV), help="margin-cli's dist/bin.js (default: $MARGIN_CLI)")
     p.add_argument("--work", type=Path, required=True, help="work folder (results, feeds, logs); must be outside the repo")
     p.add_argument("--questions", type=Path, required=True, help="a LongMemEval json file")
     p.add_argument("--mode", type=int, choices=(1, 2), action="append", required=True)
     p.add_argument("--window", type=int, action="append", required=True, help="tokens; repeat the flag for several windows")
-    p.add_argument("--arm", action="append", default=None, help=f"one of {ARMS}")
+    p.add_argument("--arm", action="append", default=None, help=f"one of {lanes.all_arms()} (single-call arms come from installed lanes)")
     p.add_argument("--background-jobs", choices=("on", "off"), default="off", help="the store's model jobs (page summaries, pin observer): off for determinism")
     p.add_argument("--ids", default="", help="comma-separated question ids (default: all)")
     p.add_argument("--subset", type=Path, help="a subset file (fixtures/subset-36.json): its `ids` are the questions to run (added to --ids)")
@@ -71,6 +72,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--order", choices=("forward", "reverse"), default="forward", help="question AND arm order (reverse: last question first, hybrid before margin); repeat 2 of a run uses reverse (recorded in run.json)")
     p.add_argument("--retry-failed", action="store_true", help="run again the questions a earlier run dropped after two failed attempts (a record in failed/)")
     p.add_argument("--chat-tools", default=",".join(asktools.DEFAULT), help="the chat model's llama-server tools in the ask phase (default: the plan's three read-only file tools; 'none' offers no file tool). A write or shell tool is refused")
+    p.add_argument("--paper-max-tokens", type=int, default=None, help="answer limit of the single-call arms (default: the lane's own, 4096 for LongMemEval); a thinking model needs more than the 100 some papers use")
+    p.add_argument("--control-sample", type=int, default=None, help="a lane's control arms run for this many of its questions (every variant of each), chosen by a fixed seed from the questions given")
     p.add_argument("--allow-revealing-path", action="store_true", help="accept a --work path that holds a word the model should not read (margin, bench, lme, pilot, ...); the model sees the fed store's path")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
@@ -117,8 +120,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     arms: list[str] = args.arm or ["margin"]
     for arm in arms:
-        if arm not in ARMS:
-            raise SystemExit(f"arm {arm!r} is not built yet (built: {ARMS})")
+        if arm not in lanes.all_arms():
+            raise SystemExit(f"arm {arm!r} is not built yet (built: {lanes.all_arms()})")
     if inside_repo(args.work):
         raise SystemExit(f"--work {args.work} is inside a git checkout: results, request dumps and stores belong outside the repo")
     chat_tools = asktools.parse(args.chat_tools)
@@ -137,14 +140,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.order == "reverse":
         questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
         arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
+    control = paper.control_ids(questions, args.control_sample) if args.control_sample is not None else None
+    lane_note = paper.preflight(questions, arms, args, control)
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
-    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions]
+    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if not paper.is_single_call(a) or paper.wanted(q, a, control)]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
-    gone: set[tuple[str, int, int]] = set() if args.retry_failed else {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in store.failed_records()}  # per (question, mode, window) cell
-    dropped = [t for t in plan if (t[0].id, t[1], t[2]) in gone and not store.done(keys[t])]
+    records = [] if args.retry_failed else store.failed_records()
+    gone: set[tuple[str, int, int]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in records if not paper.is_single_call(get_str(r, "arm"))}  # per (question, mode, window) cell
+    gone_arms: set[tuple[str, int, int, str]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window"), get_str(r, "arm")) for _, r in records if paper.is_single_call(get_str(r, "arm"))}  # a single-call arm drops only itself
+    dropped = [t for t in plan if ((t[0].id, t[1], t[2], t[3]) in gone_arms if paper.is_single_call(t[3]) else (t[0].id, t[1], t[2]) in gone) and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
+    if lane_note:
+        print(lane_note, flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
@@ -184,7 +193,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         build["expect_max_turns"] = args.expect_max_turns
         if build["max_turns"] != args.expect_max_turns:
             raise SystemExit(f"refused to start: the CLI's turn limit is {build['max_turns']}, --expect-max-turns says {args.expect_max_turns}")
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs, **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {})}
     digest = store.check_config(config)
     store.update_run(["notes", "machine"], {**buildinfo.machine_notes(), **buildinfo.bench_git(), "node_path": portable(node, args.work, repo)})  # published with run.json: the home folder becomes ~  # not in the hash: a reboot or an update changes them and the run is still the same run
     store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
@@ -198,8 +207,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if embedding is not None and PRODUCT_ARM in arms:
             store.update_run(["hybrid_product"], {"arm": PRODUCT_ARM, SEARCH_ENV: "hybrid", "embedding_model": embedding.model, "embedding_file": embedding.file,
                                                   "embedding_sha256": embedding.sha256, "embedding_server_version": embedding.server_version})
-        ctx = Context(MarginCli(args.cli, procs, node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding)
-        sampler, state = Sampler(store), RunState(dropped=gone)
+        ctx = Context(MarginCli(args.cli, procs, node), procs, store, args.work, run_id, digest, versions, background, args.s5, args.repo, embedding, args.paper_max_tokens)
+        sampler, state = Sampler(store), RunState(dropped=gone, dropped_arms=gone_arms)
         for window in args.window:
             log_dir = args.work / "logs" / run_id / f"servers-{window}"
             if args.phase in ("feed", "both"):

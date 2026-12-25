@@ -38,6 +38,7 @@ class MemorySettings:
 @dataclass
 class RunState:
     dropped: set[tuple[str, int, int]] = field(default_factory=set)  # (question id, mode, window) cells where the question failed twice: dropped from every arm of THAT cell only
+    dropped_arms: set[tuple[str, int, int, str]] = field(default_factory=set)  # a single-call arm has no feed and shares nothing with the Margin arms: when it fails twice only that arm is dropped
     waiting: int = 0  # runs the ask phase could not start because their feed is missing
 
 
@@ -63,6 +64,12 @@ def check_memory(spec: ServerSpec, phase: str, mem: MemorySettings, window: int,
         raise SystemExit(f"memory pre-flight refused before the {phase} phase: {error}") from error
 
 
+def is_dropped(state: RunState, question: Question, mode: int, window: int, arm: str) -> bool:
+    if paper.is_single_call(arm):
+        return (question.id, mode, window, arm) in state.dropped_arms
+    return (question.id, mode, window) in state.dropped
+
+
 def job_of(question: Question, mode: int, window: int, arm: str) -> FeedJob | None:
     group = group_of(arm)
     return FeedJob(question, mode, window, group) if group else None
@@ -70,26 +77,26 @@ def job_of(question: Question, mode: int, window: int, arm: str) -> FeedJob | No
 
 def run_feed_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item], state: RunState, mem: MemorySettings, log_dir: Path) -> None:
     """Feed every store the window's unfinished runs need and that is not fed yet; a feed that fails twice drops its question from every arm."""
-    jobs: dict[str, tuple[FeedJob, list[str]]] = {}
+    jobs: dict[str, tuple[FeedJob, list[tuple[Question, str]]]] = {}  # feed ident -> (the job, every (question, arm) that needs it): questions with one feed_id share one job
     for question, mode, w, arm in todo:
         job = job_of(question, mode, w, arm)
         if w == window and job is not None and (question.id, mode, w) not in state.dropped and read_fed(ctx.work, job) is None:
-            jobs.setdefault(job.ident, (job, []))[1].append(arm)
+            jobs.setdefault(job.ident, (job, []))[1].append((question, arm))
     if not jobs:
         return
     check_memory(spec, "feed", mem, window, ctx.work)
     summary = serversmod.start_summary_server(ctx.procs, spec, spec.summary_ngl, log_dir)
     try:
-        for job, arms in jobs.values():
-            if (job.question.id, job.mode, window) in state.dropped:
+        for job, users in jobs.values():
+            if all((q.id, job.mode, window) in state.dropped for q, _ in users):
                 continue
             fed, why = feed_job(ctx, job, summary.url)
             print(f"{job.question.id} mode {job.mode} window {window} feed {job.group}: {'fed' if fed else 'FAILED'}", flush=True)
             if not fed:
-                state.dropped.add((job.question.id, job.mode, window))
-                for arm in arms:
-                    ctx.store.write_failed(Key(job.question.id, job.mode, window, arm, ctx.background_jobs),
-                                           {"qid": job.question.id, "mode": job.mode, "window": window, "arm": arm, "stage": "feed", "run_id": ctx.run_id, "cli_exit_code": -1,
+                for q, arm in users:  # a failed shared feed drops EVERY question that was to be asked on it
+                    state.dropped.add((q.id, job.mode, window))
+                    ctx.store.write_failed(Key(q.id, job.mode, window, arm, ctx.background_jobs),
+                                           {"qid": q.id, "mode": job.mode, "window": window, "arm": arm, "stage": "feed", "run_id": ctx.run_id, "cli_exit_code": -1,
                                             "stderr_tail": "", "timestamp": _now(), "attempts": why.split("; ")})
     finally:
         ctx.procs.stop(summary.managed)
@@ -106,7 +113,7 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
     runnable: list[tuple[Item, FeedJob | None, dict[str, object] | None]] = []
     for item in todo:
         question, mode, w, arm = item
-        if w != window or (question.id, mode, w) in state.dropped:
+        if w != window or is_dropped(state, question, mode, w, arm):
             continue
         job = job_of(question, mode, w, arm)
         fed = read_fed(ctx.work, job) if job else None
@@ -124,12 +131,16 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
         servers = Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
         sampler.window_start(window, chat.pid)
         for (question, mode, _w, arm), job, fed in runnable:
-            if (question.id, mode, window) in state.dropped:
+            if is_dropped(state, question, mode, window, arm):
                 continue
             key = Key(question.id, mode, window, arm, ctx.background_jobs)
             result = _ask_one(ctx, key, question, arm, servers, job, fed)
             sampler.after_question(window, chat.pid)
             if result is None:
+                if paper.is_single_call(arm):
+                    state.dropped_arms.add((question.id, mode, window, arm))
+                    print(f"{question.id} mode {mode} window {window} {arm}: DROPPED after {ATTEMPTS} failed attempts, this arm only (see failed/)", flush=True)
+                    continue
                 state.dropped.add((question.id, mode, window))
                 print(f"{question.id} mode {mode} window {window} {arm}: DROPPED after {ATTEMPTS} failed attempts, from every arm of this window and mode (see failed/)", flush=True)
                 continue
@@ -141,6 +152,6 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
 
 
 def _ask_one(ctx: Context, key: Key, question: Question, arm: str, servers: Servers, job: FeedJob | None, fed: dict[str, object] | None) -> Result | None:
-    if arm == "paper-oracle" or job is None or fed is None:
-        return guarded(ctx, key, lambda: paper.run_question(ctx, question, key.window, servers))
+    if paper.is_single_call(arm) or job is None or fed is None:
+        return guarded(ctx, key, lambda: paper.run_question(ctx, question, key.window, servers, arm))
     return guarded(ctx, key, lambda: ask_arm(ctx, job, fed, arm, servers))
