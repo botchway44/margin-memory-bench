@@ -1,0 +1,27 @@
+{
+ "questions_per_file": 2655,
+ "positions": [
+  0,
+  4,
+  9,
+  14,
+  19
+ ],
+ "modes": [
+  "per-question",
+  "pooled"
+ ],
+ "distinct_passages": 50714,
+ "timing_seconds": {
+  "embed_seconds": 492.8711384580238,
+  "per_question_seconds": 204.34543904202292,
+  "pooled_seconds": 781.9326734170318,
+  "embedder_shortened_texts": 0.0
+ },
+ "llama_server": "built with AppleClang 21.0.0.21000401 for Darwin arm64",
+ "python": "3.12.13",
+ "margin_repo_commit": "41129b56723d04f522834da906abb40e6447c2dc",
+ "margin_cli_version": "not used",
+ "depth": 50,
+ "seed": 20261217
+}
