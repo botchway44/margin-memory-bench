@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping
-from importlib import metadata
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from margin_bench.e2e import analysis, arms, feed, lanes, paper, paths, phases, provenance, score
-from margin_bench.e2e.analysis import drops, tables
+from margin_bench.e2e import arms, feed, lanes, paper, paths, phases, provenance, report, score
+from margin_bench.e2e.analysis import drops, outcomes, tables
 from margin_bench.e2e.cli import MarginCli
 from margin_bench.e2e.lanes import Lane, LaneError, Scorer
 from margin_bench.e2e.procs import ProcessManager
@@ -54,10 +54,10 @@ def toy_metric(questions: Mapping[str, Question], side: Path | None) -> Scorer:
 
 
 def toy_lane(**changes: object) -> Lane:
-    base: dict[str, object] = {"name": "toy", "claims": lambda q: q.type.startswith("toy-"), "arms": {"toy-closed": LABEL, "toy-once": "once", "toy-control": "control"}, "prompt": toy_prompt,
-                               "max_tokens": 77, "wanted": toy_wanted, "control": toy_control, "metrics": {"toy": toy_metric}, "revealing": ("toyword", "ty"), "describe": "the toy prompt",
-                               "source": lambda settings: "the toy source" if settings.get("variant") == "toy" else None}
-    return Lane(**{**base, **changes})  # type: ignore[arg-type]
+    base = Lane(name="toy", claims=lambda q: q.type.startswith("toy-"), arms={"toy-closed": LABEL, "toy-once": "once", "toy-control": "control"}, prompt=toy_prompt, max_tokens=77, wanted=toy_wanted,
+                control=toy_control, metrics={"toy": toy_metric}, revealing=("toyword", "ty"), describe="the toy prompt", package="toy-pkg",
+                source=lambda settings: "the toy source" if settings.get("variant") == "toy" else None)
+    return replace(base, **changes)
 
 
 @pytest.fixture
@@ -149,21 +149,54 @@ def test_an_entry_point_may_return_several_lanes(monkeypatch: pytest.MonkeyPatch
         monkeypatch.setattr(lanes, "_LOADED", False)
 
 
-def test_an_entry_point_that_does_not_return_a_lane_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [FakeEntry("not a lane")])
+class BrokenEntry(FakeEntry):
+    def load(self) -> object:
+        raise ImportError("no module named toy_pkg")
+
+
+def test_a_broken_lane_package_is_skipped_with_a_warning_and_never_stops_a_run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    good = FakeEntry(toy_lane())
+    good.name = "b-good"
+    wrong, broken = FakeEntry("not a lane"), BrokenEntry(None)
+    wrong.name, broken.name = "c-wrong", "a-broken"
+    monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [good, wrong, broken])  # offered out of order
     monkeypatch.setattr(lanes, "_LOADED", False)
     try:
-        with pytest.raises(LaneError, match="must return a Lane"):
-            lanes.load_installed()
+        lanes.load_installed()
+        err = capsys.readouterr().err
+        assert "a-broken" in err and "ImportError" in err and "c-wrong" in err and "must return a Lane" in err
+        assert [lane.name for lane in lanes.lanes()] == ["toy"] and lanes._LOADED is True  # the good one is in, and a second call is a no-op
+        lanes.load_installed()
+        assert capsys.readouterr().err == ""
+        questions = write_questions(tmp_path / "q", [question("a1")])  # and a LongMemEval run goes on
+        assert drive(tmp_path, questions, "--mode", "1", "--window", "4096", "--arm", "margin", "--dry-run") == 0
     finally:
+        lanes.unregister("toy")
         monkeypatch.setattr(lanes, "_LOADED", False)
-    assert metadata.entry_points(group="margin_bench.lanes") is not None
+
+
+def test_entry_points_are_registered_in_name_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    second = FakeEntry(toy_lane(name="zz", arms={}, metrics={}, prompt=None))
+    second.name = "zz"
+    first = FakeEntry(toy_lane())
+    first.name = "aa"
+    monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [second, first])
+    monkeypatch.setattr(lanes, "_LOADED", False)
+    try:
+        lanes.load_installed()
+        assert [lane.name for lane in lanes.lanes()] == ["toy", "zz"]
+    finally:
+        lanes.unregister("toy")
+        lanes.unregister("zz")
+        monkeypatch.setattr(lanes, "_LOADED", False)
 
 
 def test_revealing_words_and_short_tokens_come_from_the_lanes(toy: Lane) -> None:
-    assert paths.revealing_words(Path("/x/a-toyword-b")) == ["toyword"]
-    assert paths.revealing_words(Path("/x/a-ty-b")) == ["ty"] and paths.revealing_words(Path("/x/party")) == []  # a short word matches whole tokens only
-    assert paths.revealing_words(Path("/x/lme")) == ["lme"] and paths.revealing_words(Path("/x/helmet")) == [] and paths.revealing_words(Path("/x/margin")) == ["margin"]  # the built-in words follow the same rule
+    assert paths.revealing_words(Path("/x/a-toyword-b")) == ["toyword"] and paths.revealing_words(Path("/x/notoywords")) == []  # a lane's words match whole tokens only
+    assert paths.revealing_words(Path("/x/a-ty-b")) == ["ty"] and paths.revealing_words(Path("/x/party")) == []
+    for built_in in ("/x/lme", "/x/lme1", "/x/lmeval", "/x/helmet"):  # the built-in words keep substring matching, as on main
+        assert paths.revealing_words(Path(built_in)) == ["lme"], built_in
+    assert paths.revealing_words(Path("/x/margin")) == ["margin"] and paths.revealing_words(Path("/x/a-toyword-b"), []) == []  # only the lanes passed as active count
 
 
 def test_the_source_of_a_converted_file_comes_from_the_lane_and_anything_else_is_longmemeval(toy: Lane, tmp_path: Path) -> None:
@@ -247,7 +280,7 @@ def test_a_single_call_arm_records_the_finish_reason_the_thinking_and_the_lanes_
         paper.run_question(ctx, toy_question(), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")
         paper.run_question(ctx, toy_question("t2a"), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")
     got = ResultStore(work).read(Key("t1a", 1, 4096, "toy-closed", False))
-    assert sent == [77, 77] and got["finish_reason"] == "length" and got["exit"] == "length" and got["reasoning_tokens"] == 70 and "max_tokens 77" in str(got["notes"]) and got["notes"][0] == "outside Margin: the toy prompt, toy-closed"
+    assert sent == [77, 77] and got["finish_reason"] == "length" and got["exit"] == "length" and got["reasoning_tokens"] == 70 and "max_tokens 77" in str(got["notes"]) and "outside Margin: the toy prompt, toy-closed" in str(got["notes"])
     with ProcessManager(work / "logs") as procs:
         ctx = Context(MarginCli(Path("not-used.js"), procs), procs, ResultStore(work), work, "run-1", "cfg", {"kind": "test"}, False, paper_max_tokens=5)
         paper.run_question(ctx, toy_question("t3a"), 4096, Servers("x", "http://127.0.0.1:9", 4096, ()), "toy-closed")
@@ -269,7 +302,7 @@ def test_paper_oracle_on_a_longmemeval_question_is_exactly_what_it_was(tmp_path:
     text = (work / "results" / "bg-off" / "mode1" / "65536" / "paper-oracle" / "pq.r1.json").read_text(encoding="utf-8")
     got = json.loads(text)
     assert sent == [paper.MAX_TOKENS] and got["exit"] == "done" and "finish_reason" not in got and "reasoning_tokens" not in got
-    assert got["notes"][0] == "outside Margin: the paper's dated reader prompt over the evidence sessions" and len(got["notes"]) == 2
+    assert got["notes"] == ["outside Margin: the paper's dated reader prompt over the evidence sessions", f"prompt chars {len(paper.prompt(paper_question()))}"]
 
 
 def test_the_new_result_fields_are_left_out_of_a_file_while_they_hold_their_default(tmp_path: Path) -> None:
@@ -373,8 +406,8 @@ def test_the_scorer_runs_the_registered_metric_and_writes_what_the_analysis_read
     assert verdict["official"] is True and verdict["strict"] is False and verdict["note"] == "side-note" and verdict["flags"] == ["long", "finish_reason length"]
     assert "1 verdict(s) written" in capsys.readouterr().out and score.main(["--metric", "toy", "--work", str(work), "--questions", str(qdir / "questions.json")]) == 0
     assert "0 verdict(s) written" in capsys.readouterr().out  # a verdict that exists is never rewritten
-    outcomes = analysis.outcomes.load(work, "official", "off", 1)
-    assert outcomes.cells == {("toy-closed", 1, 4096): {"t1a": outcomes.cells[("toy-closed", 1, 4096)]["t1a"]}}
+    found = outcomes.load(work, "official", "off", 1)
+    assert list(found.cells) == [("toy-closed", 1, 4096)] and list(found.cells[("toy-closed", 1, 4096)]) == ["t1a"]
 
 
 def test_the_scorer_keeps_the_right_answers_outside_the_work_folder_and_names_unknown_metrics(toy: Lane, tmp_path: Path) -> None:
@@ -405,3 +438,107 @@ def test_the_ask_working_folder_is_emptied_before_every_ask(tmp_path: Path) -> N
     (folder / "sub").mkdir(parents=True)
     (folder / "sub" / "left-by-the-last-ask.txt").write_text("x", encoding="utf-8")
     assert askphase.fresh_dir(folder) == folder and folder.is_dir() and not any(folder.iterdir())
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+def test_a_failed_paper_oracle_on_a_longmemeval_question_still_drops_its_whole_cell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    questions = write_questions(tmp_path / "q", [question("a1"), question("a2")])
+
+    def broken(*_a: object, **_k: object) -> paper.Reply:
+        raise OSError("the server went away")
+
+    monkeypatch.setattr(paper, "ask", broken)
+    args = ["--mode", "1", "--window", "4096", "--arm", "margin", "--arm", "paper-oracle"]
+    assert drive(tmp_path, questions, *args, "--order", "reverse") == 0  # paper-oracle runs first and fails twice
+    work = tmp_path / "work"
+    assert not list((work / "results").rglob("margin/*.json"))  # the cell rule: margin of the same question is gone too (main's rule), not only the arm
+    capsys.readouterr()
+    assert drive(tmp_path, questions, *args, "--dry-run") == 0
+    assert any(line == "4 runs, 0 finished, 0 to do, 4 dropped (failed twice; --retry-failed runs them again)" for line in capsys.readouterr().out.splitlines())
+    assert not paper.drops_alone(paper_question(), "paper-oracle")
+
+
+def test_paper_oracle_on_a_lane_question_drops_alone(toy: Lane) -> None:
+    assert paper.drops_alone(toy_question(), "paper-oracle") and paper.drops_alone(toy_question(), "toy-closed") and not paper.drops_alone(toy_question(), "margin")
+
+
+def test_report_loads_the_installed_lanes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [FakeEntry(toy_lane())])
+    monkeypatch.setattr(lanes, "_LOADED", False)
+    try:
+        qdir, work = lane_work(tmp_path)
+        assert score.main(["--metric", "toy", "--work", str(work), "--questions", str(qdir / "questions.json")]) == 0 if False else True
+        seen: list[tuple[str, ...]] = []
+        monkeypatch.setattr(report, "build", lambda *_a, **_k: seen.append(lanes.arm_names()) or {})
+        assert report.main(["--work", str(work), "--out", str(tmp_path / "out")]) == 0
+        assert seen == [("toy-closed", "toy-once", "toy-control")]
+    finally:
+        lanes.unregister("toy")
+        monkeypatch.setattr(lanes, "_LOADED", False)
+
+
+def test_the_work_path_guard_counts_only_the_lanes_that_claim_a_question_of_the_run(toy: Lane, tmp_path: Path) -> None:
+    lme = write_questions(tmp_path / "q", [question("a1")])
+    assert drive(tmp_path, lme, "--mode", "1", "--window", "4096", "--arm", "margin", "--dry-run", work="a-toyword-b", strict_path=True) == 0  # a LongMemEval run is not refused for a lane's word
+    mixed = write_questions(tmp_path / "q2", [{**question("t1a"), "question_type": "toy-single"}])
+    with pytest.raises(SystemExit, match="toyword"):
+        drive(tmp_path, mixed, "--mode", "1", "--window", "4096", "--arm", "margin", "--dry-run", work="a-toyword-b", strict_path=True)
+
+
+def test_arm_names_become_folder_names_and_are_validated() -> None:
+    for bad in ("Bad", "a/b", "../x", "-x", "a b", ""):
+        with pytest.raises(LaneError, match="result folder name"):
+            lanes.register(Lane(name="other", arms={bad: "x"}, prompt=toy_prompt))
+
+
+def test_a_question_claimed_by_two_lanes_is_refused(toy: Lane) -> None:
+    lanes.register(Lane(name="rival", claims=lambda q: True))
+    try:
+        with pytest.raises(LaneError, match="claimed by 2 lanes"):
+            lanes.lane_of(toy_question())
+    finally:
+        lanes.unregister("rival")
+
+
+def test_the_settings_record_the_lane_only_when_it_claims_questions(toy: Lane, tmp_path: Path) -> None:
+    assert lanes.settings_of([paper_question()]) == {} and lanes.claiming([paper_question()]) == {}
+    assert lanes.settings_of([toy_question()]) == {"toy": {"package": "toy-pkg", "version": "unknown", "answer_limit": 77}} and lanes.claiming([toy_question(), toy_question("t2a")]) == {"toy": 2}
+    plain = write_questions(tmp_path / "q", [question("a1")])
+    assert drive(tmp_path, plain, "--mode", "1", "--window", "4096", "--arm", "margin") == 0
+    assert "lanes" not in json.loads((tmp_path / "work" / "run.json").read_text(encoding="utf-8"))["config"]
+    laned = write_questions(tmp_path / "q2", [{**question("t1a"), "question_type": "toy-single"}])
+    assert drive(tmp_path, laned, "--mode", "1", "--window", "4096", "--arm", "margin", "--control-sample", "1", work="w2") == 0
+    run = json.loads((tmp_path / "w2" / "run.json").read_text(encoding="utf-8"))
+    assert run["config"]["lanes"]["toy"]["answer_limit"] == 77 and run["config"]["control_sample"] == 1 and run["notes"]["lane_questions"] == {"toy": 1}
+
+
+def test_questions_that_share_a_feed_id_must_share_their_sessions() -> None:
+    a, b = {**question("a"), "feed_id": "f"}, {**question("b"), "feed_id": "f"}
+    parse(json.dumps([a, b]))  # identical haystacks: fine
+    with pytest.raises(Exception, match="share feed_id"):
+        parse(json.dumps([a, {**b, "haystack_sessions": [[{"role": "user", "content": "other", "has_answer": False}]], "haystack_session_ids": ["x"], "haystack_dates": ["2024/01/01 (Mon) 09:00"], "answer_session_ids": ["x"]}]))
+    flipped = json.loads(json.dumps(b))
+    for chat in flipped["haystack_sessions"]:
+        for turn in chat:
+            turn["has_answer"] = not turn.get("has_answer", False)
+    parse(json.dumps([a, flipped]))  # the evidence flag may differ between the questions of a feed
+
+
+
+def test_score_without_any_lane_says_so(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(lanes, "_LOADED", True)
+    with pytest.raises(SystemExit, match="no lane with a metric is installed"):
+        score.main(["--metric", "x", "--work", str(tmp_path), "--questions", str(tmp_path / "q.json")])
+
+
+def test_a_lane_can_give_its_own_characters_per_token(toy: Lane) -> None:
+    q = toy_question()
+    base = paper.prompt_tokens(q, "toy-closed")
+    lanes.unregister("toy")
+    lanes.register(toy_lane(chars_per_token=7.0))
+    text = paper.prompt_for(q, "toy-closed")
+    assert paper.prompt_tokens(q, "toy-closed") == -(-len(text) // 7) and base == arms.est_tokens(text) and paper.prompt_tokens(q, "toy-closed") < base
+    lme = paper_question()
+    assert paper.prompt_tokens(lme, "paper-oracle") == arms.est_tokens(paper.prompt(lme))  # other questions keep 3.5

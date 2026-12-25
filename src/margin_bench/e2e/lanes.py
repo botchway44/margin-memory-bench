@@ -1,6 +1,6 @@
 """Lanes: benchmarks that live in another package and run through this shared runner.
 
-The runner knows LongMemEval. A lane (Lost in the Middle, RULER, NoLiMa, ...) is a package that converts its data into the LongMemEval file shape and plugs four things into the runner,
+The runner knows LongMemEval. A lane (Lost in the Middle, RULER, NoLiMa, ...) is a package that converts its data into the LongMemEval file shape and plugs these into the runner,
 through ONE `Lane` value, without the runner naming the lane anywhere:
 
     arms       single-call arms (the prompt goes to the chat server as one message, no store, no tools; like `paper-oracle`): name -> the label used in the tables
@@ -17,6 +17,8 @@ A package offers its lane through the entry point group `margin_bench.lanes`: an
 from __future__ import annotations
 
 import argparse
+import re
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -42,10 +44,13 @@ class Lane:
     preflight: Callable[[list[Question], list[str], argparse.Namespace, frozenset[str] | None], str] | None = None  # may raise SystemExit; returns a line to print ('' for none)
     metrics: Mapping[str, MetricFactory] = field(default_factory=dict)
     revealing: tuple[str, ...] = ()  # words of 3 characters or fewer match only as whole tokens
+    chars_per_token: float | None = None  # the lane's own estimate for its prompts' size (the fit check); None: the runner's 3.5
+    package: str = ""  # the installed distribution that offers the lane (its version is recorded in a run's settings)
     describe: str = ""  # how a result file's notes name the lane's prompt ("the Lost in the Middle paper's QA prompt"); default: "the <name> lane's single-call prompt"
     source: Callable[[Mapping[str, object]], str | None] | None = None  # (side.json `settings`) -> the dataset label, or None when the file is not this lane's
 
 
+ARM_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _LANES: dict[str, Lane] = {}
 _LOADED = False
 
@@ -56,6 +61,9 @@ class LaneError(ValueError):
 
 def register(lane: Lane) -> None:
     """Add a lane. Registering the same value twice is a no-op; a second lane with the same name, an arm that is taken, or a metric that is taken is refused."""
+    for arm in lane.arms:
+        if not ARM_NAME.fullmatch(arm):
+            raise LaneError(f"lane {lane.name!r}: arm name {arm!r} must match {ARM_NAME.pattern} (it becomes a result folder name)")
     known = _LANES.get(lane.name)
     if known is lane:
         return
@@ -85,14 +93,19 @@ def load_installed() -> None:
     global _LOADED
     if _LOADED:
         return
-    for entry in metadata.entry_points(group=ENTRY_POINT_GROUP):
-        made = entry.load()()
-        offered = list(made) if isinstance(made, (list, tuple)) else [made]
-        for lane in offered:
-            if not isinstance(lane, Lane):
-                raise LaneError(f"entry point {entry.name}: {entry.value} must return a Lane (or a list of them), not {type(lane).__name__}")
-            register(lane)
-    _LOADED = True
+    try:
+        for entry in sorted(metadata.entry_points(group=ENTRY_POINT_GROUP), key=lambda e: e.name):  # sorted: table order does not depend on install order
+            try:
+                made = entry.load()()
+                offered = list(made) if isinstance(made, (list, tuple)) else [made]
+                for lane in offered:
+                    if not isinstance(lane, Lane):
+                        raise LaneError(f"must return a Lane (or a list of them), not {type(lane).__name__}")
+                    register(lane)
+            except Exception as error:  # noqa: BLE001  a broken lane package must not stop a LongMemEval run: say so and go on without it
+                print(f"warning: lane entry point {entry.name} ({entry.value}) was skipped: {type(error).__name__}: {error}", file=sys.stderr)
+    finally:
+        _LOADED = True
 
 
 def lanes() -> list[Lane]:
@@ -100,7 +113,30 @@ def lanes() -> list[Lane]:
 
 
 def lane_of(question: Question) -> Lane | None:
-    return next((lane for lane in _LANES.values() if lane.claims(question)), None)
+    """The lane that claims the question (None: a LongMemEval question). Two lanes claiming one question is refused: the first would silently take over the question's prompt."""
+    found = [lane for lane in _LANES.values() if lane.claims(question)]
+    if len(found) > 1:
+        raise LaneError(f"question {question.id} is claimed by {len(found)} lanes ({', '.join(lane.name for lane in found)}): a lane's `claims` must be narrower")
+    return found[0] if found else None
+
+
+def claiming(questions: list[Question]) -> dict[str, int]:
+    """lane name -> how many of the questions it claims (only lanes that claim one)."""
+    counts = {lane.name: sum(1 for q in questions if lane.claims(q)) for lane in _LANES.values()}
+    return {name: n for name, n in counts.items() if n}
+
+
+def settings_of(questions: list[Question]) -> dict[str, object]:
+    """What a run's settings record about the lanes that claim its questions: name, package and version, default answer limit. Empty for a LongMemEval run, so its config hash is unchanged."""
+    out: dict[str, object] = {}
+    for lane in _LANES.values():
+        if any(lane.claims(q) for q in questions):
+            try:
+                version = metadata.version(lane.package) if lane.package else "unknown"
+            except metadata.PackageNotFoundError:
+                version = "unknown"
+            out[lane.name] = {"package": lane.package or "unknown", "version": version, "answer_limit": lane.max_tokens}
+    return out
 
 
 def arm_names() -> tuple[str, ...]:

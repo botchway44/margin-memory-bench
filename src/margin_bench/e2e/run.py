@@ -129,14 +129,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         asktools.check_read_only(chat_tools, [flag for arm in arms for flag in armsmod.ask_flags(arm)])
     except asktools.ToolsRefused as error:
         raise SystemExit(f"refused to start: {error}") from error
-    revealing = paths.revealing_words(args.work)
+    background = args.background_jobs == "on"
+    ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
+    questions = selected(load(args.questions), ids)
+    revealing = paths.revealing_words(args.work, [lane for lane in lanes.lanes() if any(lane.claims(q) for q in questions)])  # a lane's words count only when the lane claims a question of this run
     if revealing and not args.allow_revealing_path:
         raise SystemExit(f"--work {args.work} holds {revealing}: the model reads the fed store's path in its chat text, so it would learn this is a benchmark. Use a neutral folder (for example ~/w/a) or pass --allow-revealing-path")
     if revealing:
         print(f"WARNING: --work {args.work} holds {revealing}; the model will read these words in the fed store's path (--allow-revealing-path)", flush=True)
-    background = args.background_jobs == "on"
-    ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
-    questions = selected(load(args.questions), ids)
     if args.order == "reverse":
         questions = questions[::-1]  # repeat 2 runs the questions last to first, so the second run's cache and drift effects are not the first run's
         arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
@@ -147,9 +147,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if not paper.is_single_call(a) or paper.wanted(q, a, control)]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
     records = [] if args.retry_failed else store.failed_records()
-    gone: set[tuple[str, int, int]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for _, r in records if not paper.is_single_call(get_str(r, "arm"))}  # per (question, mode, window) cell
-    gone_arms: set[tuple[str, int, int, str]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window"), get_str(r, "arm")) for _, r in records if paper.is_single_call(get_str(r, "arm"))}  # a single-call arm drops only itself
-    dropped = [t for t in plan if ((t[0].id, t[1], t[2], t[3]) in gone_arms if paper.is_single_call(t[3]) else (t[0].id, t[1], t[2]) in gone) and not store.done(keys[t])]
+    by_id = {q.id: q for q in questions}
+    alone = [(r, q is not None and paper.drops_alone(q, get_str(r, "arm"))) for _, r in records for q in [by_id.get(get_str(r, "qid"))]]
+    gone: set[tuple[str, int, int]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window")) for r, solo in alone if not solo}  # per (question, mode, window) cell
+    gone_arms: set[tuple[str, int, int, str]] = {(get_str(r, "qid"), get_int(r, "mode"), get_int(r, "window"), get_str(r, "arm")) for r, solo in alone if solo}  # a lane's single-call arm drops only itself
+    dropped = [t for t in plan if ((t[0].id, t[1], t[2], t[3]) in gone_arms if paper.drops_alone(t[0], t[3]) else (t[0].id, t[1], t[2]) in gone) and not store.done(keys[t])]
     todo = [t for t in plan if not store.done(keys[t]) and t not in dropped]
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if lane_note:
@@ -193,9 +195,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         build["expect_max_turns"] = args.expect_max_turns
         if build["max_turns"] != args.expect_max_turns:
             raise SystemExit(f"refused to start: the CLI's turn limit is {build['max_turns']}, --expect-max-turns says {args.expect_max_turns}")
-    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs, **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {})}
+    config: dict[str, object] = {"schema": 1, "cli_commit": commit, "models": models, "dates": "none", "threshold": 0.7, "s5": args.s5, "order": args.order, "ask_tools": asktools.record(chat_tools, ARMS), **build, **inputs, **({"paper_max_tokens": args.paper_max_tokens} if args.paper_max_tokens is not None else {}),
+                                **({"lanes": lanes.settings_of(questions), "control_sample": args.control_sample} if lanes.claiming(questions) else {})}  # a LongMemEval run records neither: its hash is unchanged
     digest = store.check_config(config)
     store.update_run(["notes", "machine"], {**buildinfo.machine_notes(), **buildinfo.bench_git(), "node_path": portable(node, args.work, repo)})  # published with run.json: the home folder becomes ~  # not in the hash: a reboot or an update changes them and the run is still the same run
+    if lanes.claiming(questions):
+        store.update_run(["notes", "lane_questions"], lanes.claiming(questions))  # how many of this invocation's questions each lane claims (not in the hash: invocations may select other questions)
     store.update_run(["arm_order"], arms)  # the order this invocation runs the arms in (not part of the settings hash: invocations of one work folder may run other arms)
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file

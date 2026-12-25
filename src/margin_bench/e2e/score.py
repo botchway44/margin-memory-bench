@@ -57,7 +57,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     lanes.load_installed()
     p = argparse.ArgumentParser(prog="margin_bench.e2e.score", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     names = lanes.metric_names()
-    p.add_argument("--metric", required=True, choices=names or None, help="a metric of an installed lane: " + (", ".join(names) or "none installed"))
+    if not names:
+        raise SystemExit("no lane with a metric is installed: install the package of the benchmark you want to score (see the README, 'Other benchmarks on this runner')")
+    p.add_argument("--metric", required=True, choices=names, help="a metric of an installed lane: " + ", ".join(names))
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--questions", type=Path, required=True, help="the converted questions.json; it must not be inside --work, which the model's runs write to")
     p.add_argument("--side", type=Path, help="the converter's side.json (default: side.json beside --questions)")

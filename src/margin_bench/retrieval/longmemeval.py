@@ -144,6 +144,11 @@ def _question(raw: object, index: int) -> Question:
     )
 
 
+def _fed(question: Question) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """What is fed of a question's haystack: each session's date and its turns' role and text (ids and the evidence flags differ between the questions of a shared feed and are never fed)."""
+    return tuple((s.date, tuple((t.role, t.content) for t in s.turns)) for s in question.sessions)
+
+
 def parse(text: str) -> list[Question]:
     data: object = json.loads(text)
     if not isinstance(data, list):
@@ -151,6 +156,12 @@ def parse(text: str) -> list[Question]:
     questions = [_question(item, i) for i, item in enumerate(data)]
     if len({q.id for q in questions}) != len(questions):
         raise DatasetError("a question_id appears twice")
+    first: dict[str, Question] = {}
+    for q in questions:
+        if q.feed_id is not None:
+            other = first.setdefault(q.feed_id, q)
+            if _fed(other) != _fed(q):
+                raise DatasetError(f"questions {other.id} and {q.id} share feed_id {q.feed_id!r} but their sessions differ: one feed is fed once and asked for both")
     return questions
 
 

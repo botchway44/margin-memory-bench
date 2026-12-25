@@ -65,7 +65,7 @@ def check_memory(spec: ServerSpec, phase: str, mem: MemorySettings, window: int,
 
 
 def is_dropped(state: RunState, question: Question, mode: int, window: int, arm: str) -> bool:
-    if paper.is_single_call(arm):
+    if paper.drops_alone(question, arm):
         return (question.id, mode, window, arm) in state.dropped_arms
     return (question.id, mode, window) in state.dropped
 
@@ -137,7 +137,7 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
             result = _ask_one(ctx, key, question, arm, servers, job, fed)
             sampler.after_question(window, chat.pid)
             if result is None:
-                if paper.is_single_call(arm):
+                if paper.drops_alone(question, arm):
                     state.dropped_arms.add((question.id, mode, window, arm))
                     print(f"{question.id} mode {mode} window {window} {arm}: DROPPED after {ATTEMPTS} failed attempts, this arm only (see failed/)", flush=True)
                     continue

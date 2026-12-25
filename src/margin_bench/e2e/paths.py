@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import lanes
@@ -14,17 +15,13 @@ from .redact import portable
 REVEALING = ("margin", "bench", "lme", "pilot", "longmemeval", "oracle", "floor", "hybrid")
 
 
-def revealing_words(path: Path) -> list[str]:
-    """The words of REVEALING (and of the installed lanes, lanes.py) that appear (any case) in `path` as given or once resolved, in that order. Words of 3 characters or fewer (`lme`, `vt`, `qa2`)
-    match only as a whole token (`/x/a-vt-b`, not `/x/devtools`); longer words match anywhere."""
+def revealing_words(path: Path, active: Sequence[lanes.Lane] | None = None) -> list[str]:
+    """The words of REVEALING that appear (any case) in `path` as given or once resolved, in REVEALING's order (substring match: `lme` refuses `/x/lme1`), then the words of the lanes in `active`
+    (default: every registered lane; a run passes the lanes that claim its questions) that appear as a WHOLE token (`/x/a-vt-b`, not `/x/devtools`; `book` does not refuse `notebook`)."""
     text = str(path).lower() + (f"\0{path.expanduser().resolve()}".lower() if path.expanduser().is_absolute() else "")
-    return [word for word in (*REVEALING, *lanes.revealing()) if _occurs(word, text)]
-
-
-def _occurs(word: str, text: str) -> bool:
-    if len(word) > 3:
-        return word in text
-    return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
+    found = [word for word in REVEALING if word in text]
+    extra = lanes.revealing() if active is None else tuple(w for lane in active for w in lane.revealing)
+    return found + [w for w in dict.fromkeys(extra) if w not in found and re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text)]
 
 
 def normalised_request_hashes(dump: Path, work: Path, repo: Path | None = None) -> list[str]:

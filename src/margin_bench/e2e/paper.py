@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import time
 import urllib.request
@@ -61,6 +62,13 @@ def is_single_call(arm: str) -> bool:
     return arm == BUILTIN_ARM or arm in lanes.arm_names()
 
 
+def drops_alone(question: Question, arm: str) -> bool:
+    """When this arm fails twice on this question, is only the arm dropped (True) or the whole (question, mode, window) cell (False)? A lane's single-call arms, and `paper-oracle` on a lane's question,
+    have no feed and share nothing with the Margin arms, so they drop alone. `paper-oracle` on a LongMemEval question keeps the cell rule it always had."""
+    lane = lanes.lane_of(question)
+    return lane is not None and lane.prompt is not None and (arm in lane.arms or arm == BUILTIN_ARM)
+
+
 def prompt_for(question: Question, arm: str) -> str:
     """The prompt of one single-call arm for one question: the lane's when a lane claims the question, else the LongMemEval reader prompt (`paper-oracle` only)."""
     lane = lanes.lane_of(question)
@@ -72,7 +80,10 @@ def prompt_for(question: Question, arm: str) -> str:
 
 
 def prompt_tokens(question: Question, arm: str) -> int:
-    return est_tokens(prompt_for(question, arm))
+    """The prompt's size in estimated tokens: chars / 3.5, or the lane's own `chars_per_token` for its questions."""
+    text = prompt_for(question, arm)
+    lane = lanes.lane_of(question)
+    return est_tokens(text) if lane is None or lane.chars_per_token is None else math.ceil(len(text) / lane.chars_per_token)
 
 
 def wanted(question: Question, arm: str, control: frozenset[str] | None = None) -> bool:
