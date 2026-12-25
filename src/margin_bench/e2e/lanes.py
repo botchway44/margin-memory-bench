@@ -105,7 +105,7 @@ def load_installed() -> None:
                         raise LaneError(f"must return a Lane (or a list of them), not {type(lane).__name__}")
                     register(lane)
             except Exception as error:  # noqa: BLE001  a broken lane package must not stop a LongMemEval run: say so and go on without it
-                print(f"warning: lane entry point {entry.name} ({entry.value}) was skipped: {type(error).__name__}: {error}", file=sys.stderr)
+                print(f"warning: lane entry point {entry.name} ({entry.value}) failed (lanes it offered before the error stay registered): {type(error).__name__}: {error}", file=sys.stderr)
     finally:
         _LOADED = True
 
@@ -129,7 +129,7 @@ def claiming(questions: list[Question]) -> dict[str, int]:
 
 
 def settings_of(questions: list[Question]) -> dict[str, object]:
-    """What a run's settings record about the lanes that claim its questions: name, package and version, default answer limit. Empty for a LongMemEval run, so its config hash is unchanged."""
+    """What a run's settings record about the lanes that claim its questions: name, package and version, default answer limit, characters per token (it decides which prompts the fit check fails). Empty for a LongMemEval run, so its config hash is unchanged."""
     out: dict[str, object] = {}
     for lane in _LANES.values():
         if any(lane.claims(q) for q in questions):
@@ -137,7 +137,7 @@ def settings_of(questions: list[Question]) -> dict[str, object]:
                 version = metadata.version(lane.package) if lane.package else "unknown"
             except metadata.PackageNotFoundError:
                 version = "unknown"
-            out[lane.name] = {"package": lane.package or "unknown", "version": version, "answer_limit": lane.max_tokens}
+            out[lane.name] = {"package": lane.package or "unknown", "version": version, "answer_limit": lane.max_tokens, "chars_per_token": lane.chars_per_token}
     return out
 
 

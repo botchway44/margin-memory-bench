@@ -504,14 +504,14 @@ def test_a_question_claimed_by_two_lanes_is_refused(toy: Lane) -> None:
 
 def test_the_settings_record_the_lane_only_when_it_claims_questions(toy: Lane, tmp_path: Path) -> None:
     assert lanes.settings_of([paper_question()]) == {} and lanes.claiming([paper_question()]) == {}
-    assert lanes.settings_of([toy_question()]) == {"toy": {"package": "toy-pkg", "version": "unknown", "answer_limit": 77}} and lanes.claiming([toy_question(), toy_question("t2a")]) == {"toy": 2}
+    assert lanes.settings_of([toy_question()]) == {"toy": {"package": "toy-pkg", "version": "unknown", "answer_limit": 77, "chars_per_token": None}} and lanes.claiming([toy_question(), toy_question("t2a")]) == {"toy": 2}
     plain = write_questions(tmp_path / "q", [question("a1")])
     assert drive(tmp_path, plain, "--mode", "1", "--window", "4096", "--arm", "margin") == 0
     assert "lanes" not in json.loads((tmp_path / "work" / "run.json").read_text(encoding="utf-8"))["config"]
     laned = write_questions(tmp_path / "q2", [{**question("t1a"), "question_type": "toy-single"}])
     assert drive(tmp_path, laned, "--mode", "1", "--window", "4096", "--arm", "margin", "--control-sample", "1", work="w2") == 0
     run = json.loads((tmp_path / "w2" / "run.json").read_text(encoding="utf-8"))
-    assert run["config"]["lanes"]["toy"]["answer_limit"] == 77 and run["config"]["control_sample"] == 1 and run["notes"]["lane_questions"] == {"toy": 1}
+    assert run["config"]["lanes"]["toy"]["chars_per_token"] is None and run["config"]["lanes"]["toy"]["answer_limit"] == 77 and run["config"]["control_sample"] == 1 and run["notes"]["lane_questions"] == {"toy": 1}
 
 
 def test_questions_that_share_a_feed_id_must_share_their_sessions() -> None:
@@ -577,7 +577,12 @@ def test_a_run_records_the_prompt_that_does_not_fit_as_a_failure_and_goes_on(toy
     failed = json.loads(store.failed_path(Key("t2big", 1, 4096, "toy-closed", False)).read_text(encoding="utf-8"))
     assert failed["reason"] == "prompt_too_long" and failed["window"] == 4096 and failed["prompt_tokens"] > 4096 and failed["answer_limit"] == 77
     assert "1 prompt(s) too long for the window 4096" in out
-    assert outcomes.load(work, "official", "off", 1).failed == {("toy-closed", 1, 4096): ["t2big"]}  # the report counts it
+    found = outcomes.load(work, "official", "off", 1)
+    assert found.failed == {("toy-closed", 1, 4096): ["t2big"]} and found.too_long == {("toy-closed", 1, 4096): ["t2big"]}  # the report counts it, once, and says why
+    found.cells = {("toy-closed", 1, 4096): {}}  # no verdicts were written in this test: give `common` a cell to compare
+    assert "did not fit the window" in "; ".join(found.common()[1]["t2big"]) and "failed twice" not in "; ".join(found.common()[1]["t2big"])
+    text = report.render_failures(found, 2, found.common()[1])
+    assert "0 run(s) failed twice" in text and "1 prompt(s) did not fit the window" in text and "counted once" in text
 
 
 def test_a_rerun_does_not_repeat_the_too_long_record_or_count_it_twice(toy: Lane, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,3 +642,23 @@ def test_two_lanes_claiming_one_question_end_the_run_with_a_clean_refusal(toy: L
             drive(tmp_path, questions, "--mode", "1", "--window", "4096", "--arm", "toy-closed")
     finally:
         lanes.unregister("twin")
+
+
+def test_a_changed_characters_per_token_is_another_configuration(toy: Lane, tmp_path: Path) -> None:
+    questions = write_questions(tmp_path / "q", [{**question("t1a"), "question_type": "toy-single"}])
+    args = ["--mode", "1", "--window", "4096", "--arm", "toy-closed"]
+    assert drive(tmp_path, questions, *args) == 0
+    lanes.unregister("toy")
+    lanes.register(toy_lane(chars_per_token=4.4))
+    assert lanes.settings_of([toy_question()])["toy"] == {"package": "toy-pkg", "version": "unknown", "answer_limit": 77, "chars_per_token": 4.4}
+    with pytest.raises(Exception, match="another configuration"):
+        drive(tmp_path, questions, *args)
+
+
+def test_find_too_long_skips_what_the_drop_rule_would_not_drop_alone() -> None:
+    lanes.register(Lane(name="noprompt", claims=lambda q: q.type.startswith("toy-")))  # claims questions but has no prompt: the drop rule is the cell rule
+    try:
+        big = parse(json.dumps([big_toy_question()]))[0]
+        assert paper.find_too_long([big], ["paper-oracle"], [4096], None) == []
+    finally:
+        lanes.unregister("noprompt")

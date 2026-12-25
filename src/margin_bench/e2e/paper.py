@@ -131,7 +131,7 @@ class TooLong:
 
 
 def _needs(questions: list[Question], arm: str, answer_limit: int | None, control: frozenset[str] | None) -> list[tuple[int, str, int]]:
-    return [(prompt_tokens(q, arm), q.id, limit_for(answer_limit, q)) for q in questions if lanes.lane_of(q) is not None and wanted(q, arm, control)]
+    return [(prompt_tokens(q, arm), q.id, limit_for(answer_limit, q)) for q in questions if drops_alone(q, arm) and wanted(q, arm, control)]
 
 
 def check_single_call(questions: list[Question], arms: list[str], windows: list[int], answer_limit: int | None, control: frozenset[str] | None = None) -> None:
@@ -163,11 +163,10 @@ def check_single_call(questions: list[Question], arms: list[str], windows: list[
 
 def find_too_long(questions: list[Question], arms: list[str], windows: list[int], answer_limit: int | None, control: frozenset[str] | None = None) -> list[TooLong]:
     """Every (question, single-call arm, window) of a lane whose estimated prompt plus the answer limit is over the window."""
-    claimed = [q for q in questions if lanes.lane_of(q) is not None]
     found: list[TooLong] = []
     for arm in (a for a in arms if is_single_call(a)):
-        for question in claimed:
-            if not wanted(question, arm, control):
+        for question in questions:
+            if not drops_alone(question, arm) or not wanted(question, arm, control):  # the same questions the drop rule treats as one arm alone
                 continue
             tokens, limit = prompt_tokens(question, arm), limit_for(answer_limit, question)
             found += [TooLong(question.id, arm, window, tokens, limit) for window in windows if tokens + limit > window]
@@ -175,7 +174,7 @@ def find_too_long(questions: list[Question], arms: list[str], windows: list[int]
 
 
 def count_tokens(chat_url: str, text: str, timeout: float = 600.0) -> int | None:
-    """The chat server's own token count of `text` (llama-server `/tokenize`), or None when the server cannot say (not llama-server, not reachable)."""
+    """The chat server's own token count of the bare prompt text (llama-server `/tokenize`; the chat template adds a few dozen tokens, which the answer limit absorbs), or None when the server cannot say (not llama-server, not reachable)."""
     request = urllib.request.Request(f"{chat_url}/tokenize", data=json.dumps({"content": text}).encode(), headers={"content-type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
