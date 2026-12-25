@@ -54,7 +54,9 @@ def test_file_tools_cannot_read_outside_the_chat_folder(tmp_path: Path) -> None:
     last = max(asked, key=lambda r: len(r["messages"]))
     results = [m["content"] for m in last["messages"] if m.get("role") == "tool"]
     assert len(results) == len(probes) + 1, results
-    text = lambda r: r if isinstance(r, str) else json.dumps(r)  # noqa: E731
+    def text(r: object) -> str:
+        return r if isinstance(r, str) else json.dumps(r)
+
     for result in results[:-1]:
         assert "runs no file tools" not in text(result), "a call outside the chat's folder reached the model server"
         assert "answer is 42" not in text(result)

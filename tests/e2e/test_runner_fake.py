@@ -39,6 +39,7 @@ def test_two_failed_asks_leave_a_failed_record_no_result_and_the_run_goes_on(tmp
     assert not (work / key.relative()).exists()
     record = json.loads(ResultStore(work).failed_path(key).read_text(encoding="utf-8"))
     assert record["cli_exit_code"] == 1 and "Compute error" in record["stderr_tail"] and record["timestamp"] and len(record["attempts"]) == 2
+    assert all("run_end" in attempt and '"exit": "error"' in attempt for attempt in record["attempts"])  # a failed ask records how the CLI's run ended, not only its exit code
     assert str(result(work, "good")["answer"]).startswith("found:")  # one bad question did not stop the next one
 
 

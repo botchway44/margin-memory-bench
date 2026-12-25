@@ -60,7 +60,9 @@ def dropped_block(outcomes: Outcomes) -> str:
     """The share of questions each arm lost to two failed attempts, beside the accuracies: a failure of the system under test must not be hidden by the common-question rule."""
     rows = drops.table(outcomes)
     text = "### Dropped after two failed attempts (share of the questions attempted)\n\n" + (md(["arm", "mode", "window", "dropped"], rows) if rows else "None.\n")
-    return "\n".join([*(f"**{w}**\n" for w in drops.warnings(outcomes)), text])
+    ended = drops.ended_table(outcomes)
+    early = "### Ended early (turn limit, loop or stall; written as answers, judged with an empty response, never dropped)\n\n" + (md(["arm", "mode", "window", "ended early / attempted"], ended) if ended else "None.\n")
+    return "\n".join([*(f"**{w}**\n" for w in drops.warnings(outcomes)), text, early])
 
 
 @dataclass(frozen=True)

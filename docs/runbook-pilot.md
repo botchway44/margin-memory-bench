@@ -83,7 +83,7 @@ Disk: the work folder holds request dumps, logs, fed stores and store copies. Th
 ```bash
 export PATH=/opt/homebrew/opt/node@24/bin:$PATH
 git -C <the Margin clone> fetch origin
-git -C <the Margin clone> worktree add --detach "$HOME/margin-pilot-cli" "$(git -C <the Margin clone> rev-parse origin/main)"   # write this commit down: it is the pin
+git -C <the Margin clone> worktree add --detach "$HOME/margin-pilot-cli" 41129b56723d04f522834da906abb40e6447c2dc   # the commit the 2026-12 runs used; for a new run use a fresh folder name and write the commit you choose down: it is the pin
 cd "$HOME/margin-pilot-cli/ui/apps/margin-cli"
 (cd ../../lib/harness && npm ci) && (cd ../../lib/agent-core && npm ci) && npm ci
 npm run build:all
@@ -106,12 +106,12 @@ cd <this repo>
 
 `run.py` has no repeat flag; the second repeat is the same commands run again in a fresh work folder, and the two are compared (section 6). The two repeats run in two work folders, `--work ~/w/r1` and `--work ~/w/r2` (neutral names, outside every repo, and the later steps name them directly: no `mv`). The model can read its work path, so the raw request hashes of the two repeats differ by that path; `compare_repeats` also reports the hashes after the path is normalised, and that is the number to read. (If you want raw byte-identity, run both repeats at one path and `mv` it between them; the pilot did not.) Inside one work folder the three invocations share one settings hash (`--s5` and the models are the same in all three), so they may share it.
 
-Repeat 1 (for repeat 2 run the same block again, after the `mv` above, and add `--order reverse` to every command: repeat 2 runs the questions last to first):
+Repeat 1 (for repeat 2 run the same block again, with `WORK="$HOME/w/r2"`, and add `--order reverse` to every command: repeat 2 runs the questions last to first):
 
 ```bash
 export WORK="$HOME/w/r1"   # repeat 2: "$HOME/w/r2"
 # the flags this Mac needs (see section 2): Margin's llama-server first on the PATH, the real servers, swap is stale after a heavy night, a nearly full disk
-FLAGS="--servers real --skip-swapcheck --min-free-disk-gb 10 --background-jobs off --s5"   # add --skip-memcheck to the 64K group only if iogpu.wired_limit_mb is 0 and free memory is plausible
+FLAGS="--servers real --skip-swapcheck --min-free-disk-gb 10 --background-jobs off --s5"   # on this Mac the ask phase also needs --skip-memcheck (with the owner's OK): the memory pre-flight counts the whole 33 GB Qwen4 file although it is mapped from disk, so it refused every group (section 10), whatever iogpu.wired_limit_mb is
 
 # Group A: Mode 1, 16K
 uv run python -m margin_bench.e2e.run --work "$WORK" --questions "$LME" --ids $IDS \
@@ -175,7 +175,7 @@ Read after both repeats and the judge. "Proceed" needs every green row.
 |---|---|
 | All 42 runs have `cli_exit_code` 0 and a normal `exit` word in the result file (the CLI's own end-of-run word; read a few to see it), no compaction failure (CLI exit code 5 is kept and flagged, never retried), every child PID gone afterwards | green: the chain works |
 | `prompt_n` never above the window at 16K | green. If above: **fix the floor/threshold rule first** (the 16K plan in section 2c assumes the CLI's estimate holds) |
-| 21 of 21 repeat pairs byte-identical | green: full runs use 1 repeat. Some differ: **use 2 repeats** and report the flip rate; if it differs a lot, add `"cache_prompt":false` through `customJson` and time it (plan section 4) |
+| 21 of 21 repeat pairs byte-identical | ANSWERED, RED (section 10: 0 of 9 answers identical): **use at least 2 to 3 repeats** and report the flip rate; if it differs a lot, add `"cache_prompt":false` through `customJson` and time it (plan section 4) |
 | Ask time under 8 minutes with the app's default thinking | green. Over 8: **turn thinking off for every arm and say so** (open question 1 of the plan) |
 | Judge agrees with the owner on at least 90% of the pilot answers (the owner's labels against the judge's `official` label) | green. Below: **fix the judge setup first** (open the disagreements; the plan's fallback is pre-check plus hand labels) |
 | Summary time within about 2x of 1 minute each, so the plan's 50 to 55 hours holds within about 2x | green. Much slower: rewrite plan section 8 with the measured numbers and **ask again before booking nights** |
@@ -184,13 +184,15 @@ Read after both repeats and the judge. "Proceed" needs every green row.
 
 The pilot ends with plan section 8 rewritten using these numbers (plan, row S6).
 
-## 9. What I could not verify
+## 9. What is still open
 
-- Nothing here ran against a real model, a real llama-server or a built `margin-cli`. The `--dry-run` runs only list the work.
-- `npm run build:all`; the scripted-stack tests (`LME_E2E_STACK=1`), which need a built CLI.
-- That `llama-server` applies `--temp 0` and `--seed` to requests that carry no sampling fields (plan: not verified); that the second Qwen4 process shares pages with the owner's; the memory table (guesses).
+Section 10 answers the rest (the scripted stack ran for real, `build:all` works, `--temp 0` and `--seed` were tested, `snapshot` and `stack --data-dir --keep` ran against the real CLI).
+
+- That the second Qwen4 process shares pages with the owner's own Qwen4 (not measured; the pilot ran with the owner's server stopped).
+- Group B (64K) was measured later (section 10 lists the numbers); the memory table in section 3 is still the planning guess, section 10 has the measured peaks.
+- The owner's own hand labels of the pilot answers (the judge's agreement with the owner is not known yet).
+- Resuming a work folder that was started before this change: `--background-jobs off` is not part of the run's config hash, so do not resume a folder that was started without it.
 - That two work folders are byte-comparable: the run id and wall-clock fields differ by design (the plan compares `answer` and `request_hashes`).
-- The feed and ask phases, the snapshot, the memory pre-flight and the sampler were tested offline against a fake margin-cli only; `margin-cli snapshot` and `stack --data-dir --keep` have not run for real here.
 
 ## 10. What the 2026-12-23 prep run measured
 

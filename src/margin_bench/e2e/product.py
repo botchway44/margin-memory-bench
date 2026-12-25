@@ -25,7 +25,7 @@ from .jsonx import ShapeError, as_dict, get_int, get_str
 ARM = "hybrid-product"
 SEARCH_ENV = "MARGIN_SEARCH"
 STATUS_PATH = "/api/search/hybrid/status"
-DEFAULT_TIMEOUT = 3600.0  # the worker backfills about 170 pieces a second on the CPU; a 64K-window haystack is a few thousand pieces
+DEFAULT_TIMEOUT = 600.0  # indexing normally takes 20-30 s (about 170 pieces a second on the CPU); 3600 hid a stuck worker for an hour per attempt (the slice lost two questions that way)
 POLL_SECONDS = 2.0
 STABLE_POLLS = 2  # a drained queue must be seen on this many polls in a row (a batch taken off the queue and not yet written is not "done")
 

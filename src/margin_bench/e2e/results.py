@@ -77,6 +77,8 @@ class Result:
     request_hashes_normalised: list[str] = field(default_factory=list)  # the same bodies hashed with the work folder replaced by $WORK: equal across repeats in different folders
     finish_reason: str = ""  # the paper-style arms: why the server stopped (`stop`, or `length` = the answer limit was reached, often inside the thinking); "" for the Margin arms and older files
     reasoning_tokens: int = 0  # the paper-style arms: thinking tokens (from the server's usage when it reports them, else estimated from `reasoning_content` at 3.5 characters a token)
+    ended_early: bool = False  # run_end exit was turn_limit, loop or stalled: a model outcome, scored by the judge as printed (usually wrong), never retried or dropped
+    answer_final: bool | None = None  # the `final` field of the CLI's answer event (true: a real final answer, false: the last text before a stop); None when the CLI does not send it
     retries: list[str] = field(default_factory=list)  # one line per failed attempt that came before this (successful) one: the question is retried once
 
 
@@ -103,7 +105,10 @@ class ResultStore:
         if path.is_file():
             saved = parse_object(path.read_text(encoding="utf-8"), str(path))
             if saved.get("config_hash") != digest:
-                raise ConfigMismatch(f"{path} was written under another configuration ({saved.get('config_hash')} != {digest}); use a new --work folder")
+                old = saved.get("config")
+                old = old if isinstance(old, dict) else {}
+                differing = sorted(k for k in set(old) | set(config) if old.get(k) != config.get(k))
+                raise ConfigMismatch(f"{path} was written under another configuration ({saved.get('config_hash')} != {digest}); differing settings: {', '.join(differing) or 'unknown'}; use a new --work folder")
         else:
             atomic_write(path, json.dumps({"config_hash": digest, "config": config}, indent=1, sort_keys=True))
         return digest

@@ -68,12 +68,21 @@ def clear_errors(work: Path) -> int:
     return cleared
 
 
+def judged_text(result: dict[str, object]) -> str:
+    """The response the judge sees. A run that ended early (turn_limit, loop, stalled) without a real final answer has no answer: the judge gets an EMPTY response (the precheck then says no; the label still comes from the judge model, which almost always says wrong for an empty answer: a yes is flagged for hand review)
+    and the printed text stays in the result file. Without this a preamble such as "I don't have information yet, let me search" scored as a correct abstention. Older result files have
+    neither field, so their grades do not change."""
+    if result.get("ended_early") is True and result.get("answer_final") is not True:
+        return ""
+    return get_str(result, "answer")
+
+
 def judge_input(result: dict[str, object], questions: dict[str, Question], where: Path) -> JudgeInput:
     qid = get_str(result, "qid")
     question = questions.get(qid)
     if question is None:
         raise SystemExit(f"{where}: question {qid!r} is not in the questions file; the gold answer is needed to judge it")
-    return JudgeInput(qid, get_str(result, "qtype") or question.type, question.text, question.answer, get_str(result, "answer"))
+    return JudgeInput(qid, get_str(result, "qtype") or question.type, question.text, question.answer, judged_text(result))
 
 
 def judge_pending(work: Path, judge: ChatJudge, questions: dict[str, Question], model_sha256: dict[str, str] | None = None) -> int:

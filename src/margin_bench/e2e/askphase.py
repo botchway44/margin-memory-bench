@@ -11,21 +11,22 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 from margin_bench.retrieval.longmemeval import Question
 
 from . import arms as armsmod
+from . import buildinfo, paths
 from . import evidence as evidencemod
-from . import paths
 from .cli import TEMPERATURE_SEED, THRESHOLD, CliRun, MarginCli
 from .feedphase import FeedJob
 from .hybrid import Hybrid
-from .jsonx import get_int, get_str
+from .jsonx import ShapeError, get_int, get_str
 from .product import ARM as PRODUCT_ARM
 from .product import retrieval_record, search_env, store_extra, wait_indexed
-from .redact import portable_argv
+from .redact import portable, portable_argv
 from .results import SCHEMA, Key, Result
 from .runner import AskFailed, Context, FeedFailed, compactions_of, tool_calls_of, workspace_flag
 from .servers import Servers
@@ -41,6 +42,25 @@ def _snapshot(ctx: Context, cli: MarginCli, source: Path, copy: Path) -> CliRun:
     if run.exit_code != 0:
         raise FeedFailed(f"margin-cli snapshot exited {run.exit_code}: {run.stderr.strip()[-400:]}")
     return run
+
+
+_NOTED: set[tuple[str, str]] = set()  # (work folder, arm) pairs whose request fields are already in run.json: once per process is enough
+
+
+def note_request_fields(ctx: Context, arm: str, dump: Path) -> None:
+    """The effective thinking, reasoning and sampling fields the server was sent, read from the arm's first dumped request, into run.json's notes (not the hash: a request exists only after the run began)."""
+    token = (str(ctx.work), arm)
+    first = buildinfo.first_request(dump)
+    if token in _NOTED or first is None:
+        return
+    try:
+        ctx.store.update_run(["notes", "request_fields", arm], buildinfo.request_fields(first))
+    except ShapeError as error:  # a note must never cost a good answer
+        ctx.store.update_run(["notes", "request_fields_error", arm], portable(str(error)[:300], ctx.work, ctx.repo))
+    _NOTED.add(token)
+
+
+ENDED_EARLY = ("turn_limit", "loop", "stalled")  # run_end exit words of a run that stopped before a final answer; the text printed so far (possibly none) is scored as it is
 
 
 def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, servers: Servers) -> Result:
@@ -75,8 +95,9 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
                 hybrid.index_store()
                 ask_url = hybrid.url
             elif arm == PRODUCT_ARM and embedding is not None:  # no proxy: the store's own worker embeds the copy's queue; the first question waits for it
+                waited = time.monotonic()
                 final = wait_indexed(stack.url)
-                retrieval = retrieval_record(embedding, final)
+                retrieval = {**retrieval_record(embedding, final), "index_wait_seconds": round(time.monotonic() - waited, 1)}  # to check the 600 s limit against the real times over a long run
                 ctx.store.update_run(["hybrid_product", "final_status", job.ident], final.as_record())
             asked = cli.run("ask", ["--store", ask_url, "--model", servers.chat_url, "--conv", built.question_chat, "--question", question.text,
                                     "--date", question.date, "--window", str(window), "--threshold", str(THRESHOLD), "--no-cwd",
@@ -86,8 +107,12 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
     finally:
         cli.stop_stack(stack)
     answers = asked.of_kind("answer")
-    if asked.exit_code not in (0, 5) or not answers:
-        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event"), asked.exit_code, asked.stderr)
+    ends = asked.of_kind("run_end")
+    early = bool(ends) and get_str(ends[-1], "exit") in ENDED_EARLY  # a stop the model caused (turn limit, a loop, a stall) is a recorded outcome, never an infrastructure failure
+    if not early and (asked.exit_code not in (0, 5) or not answers):
+        detail = f"; run_end: {json.dumps(ends[-1], sort_keys=True)[:400]}" if ends else f"; events: {[e.get('event') for e in asked.events][-8:]}"
+        raise AskFailed(f"margin-cli ask exited {asked.exit_code}" + ("" if answers else " with no answer event") + detail, asked.exit_code, asked.stderr)
+    note_request_fields(ctx, arm, dump)
     result = _result(ctx, key, question, job, fed, arm, asked, snap, snapshot_sha, stack.argv, run_start, retrieval, dump)
     shutil.rmtree(scratch / "store", ignore_errors=True)
     ctx.store.write(key, result)
@@ -97,7 +122,8 @@ def ask_arm(ctx: Context, job: FeedJob, fed: dict[str, object], arm: str, server
 def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[str, object], arm: str, asked: CliRun, snap: CliRun, snapshot_sha: str,
             stack_argv: tuple[str, ...], run_start: str, retrieval: dict[str, object], dump: Path) -> Result:
     end = (asked.of_kind("run_end") or [{}])[-1]
-    answer_event = asked.of_kind("answer")[-1]
+    answer_event = (asked.of_kind("answer") or [{}])[-1]  # an ended-early run may have printed no answer text at all
+    final_flag = answer_event.get("final")  # the CLI says whether the text is a real final answer or the last text before a stop; older CLIs do not send it
     compactions_raw = fed.get("compactions")
     feed_compactions = [as_dict_row(c) for c in compactions_raw] if isinstance(compactions_raw, list) else []
     failed = get_int(fed, "compaction_failed") + sum(get_int(e, "compactionFailed") for e in asked.of_kind("run_end"))
@@ -112,7 +138,7 @@ def _result(ctx: Context, key: Key, question: Question, job: FeedJob, fed: dict[
     padded = fed.get("padded")
     return Result(
         schema=SCHEMA, run_id=ctx.run_id, config_hash=ctx.config_hash, run_start=run_start, qid=question.id, qtype=question.type, abstention=question.abstention,
-        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"),
+        mode=job.mode, window=job.window, arm=arm, repeat=key.repeat, background_jobs=ctx.background_jobs, answer=get_str(answer_event, "text"), exit=get_str(end, "exit", "no_run_end"), ended_early=get_str(end, "exit") in ENDED_EARLY, answer_final=final_flag if isinstance(final_flag, bool) else None,
         cli_exit_code=asked.exit_code, tool_calls=tool_calls_of([asked]), compactions=[*feed_compactions, *compactions_of("ask", asked)], compaction_failed=failed,
         feed_events=get_int(fed, "feed_events"), padded_turns=[str(p) for p in padded] if isinstance(padded, list) else [], prompt_n=get_int(answer_event, "promptN"),
         predicted_n=get_int(answer_event, "predictedN"), request_hashes=[get_str(e, "sha256") for e in asked.of_kind("request")],
