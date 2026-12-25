@@ -10,7 +10,7 @@ through ONE `Lane` value, without the runner naming the lane anywhere:
     source     the dataset label of a converted file (read from its side.json `settings`)
 
 Everything else a lane needs (the paper-style fit check, once-per-question rules, a control sample, preflight refusals) is an optional field with a default that does nothing.
-A package offers its lane through the entry point group `margin_bench.lanes`: an entry whose target is a function that returns a `Lane`. `load_installed()` registers every installed one;
+A package offers its lane through the entry point group `margin_bench.lanes`: an entry whose target is a function that returns a `Lane` (or a list of them: one package may hold several lanes). `load_installed()` registers every installed one;
 `register()` takes a `Lane` directly (the tests use it). Nothing is loaded unless something calls one of these, so the runner alone behaves exactly as before.
 """
 
@@ -87,9 +87,11 @@ def load_installed() -> None:
         return
     for entry in metadata.entry_points(group=ENTRY_POINT_GROUP):
         made = entry.load()()
-        if not isinstance(made, Lane):
-            raise LaneError(f"entry point {entry.name}: {entry.value} must return a Lane, not {type(made).__name__}")
-        register(made)
+        offered = list(made) if isinstance(made, (list, tuple)) else [made]
+        for lane in offered:
+            if not isinstance(lane, Lane):
+                raise LaneError(f"entry point {entry.name}: {entry.value} must return a Lane (or a list of them), not {type(lane).__name__}")
+            register(lane)
     _LOADED = True
 
 

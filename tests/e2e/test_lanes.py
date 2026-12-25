@@ -137,6 +137,18 @@ def test_installed_lanes_are_found_through_the_entry_point_group(monkeypatch: py
         monkeypatch.setattr(lanes, "_LOADED", False)
 
 
+def test_an_entry_point_may_return_several_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [FakeEntry([toy_lane(), Lane(name="second", metrics={"second": toy_metric})])])
+    monkeypatch.setattr(lanes, "_LOADED", False)
+    try:
+        lanes.load_installed()
+        assert [lane.name for lane in lanes.lanes()] == ["toy", "second"] and lanes.metric_names() == ("toy", "second")
+    finally:
+        lanes.unregister("toy")
+        lanes.unregister("second")
+        monkeypatch.setattr(lanes, "_LOADED", False)
+
+
 def test_an_entry_point_that_does_not_return_a_lane_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lanes.metadata, "entry_points", lambda *, group: [FakeEntry("not a lane")])
     monkeypatch.setattr(lanes, "_LOADED", False)
