@@ -107,11 +107,18 @@ def _attempt(ctx: Context, job: FeedJob, summary_url: str, idle: IdleChatStub | 
         runs = _ingest_all(ctx, cli, built, stack.url, job.window, folder)
         if ctx.background_jobs:  # the jobs must finish before the store stops (the tree upgrade is a daemon thread); a timeout is recorded, never a silent pass
             done = drain(stack.url, [chat for chat, _ in built.ingests], ctx.drain_timeout)
-            drained = {"drain": "ok" if done.ok else "drain_timeout", "drain_s": round(done.seconds, 1), "drain_summarize_calls": done.summarize_calls, "drain_left": done.left}
-            if not done.ok:
+            drained = {"drain": "ok" if done.ok else ("drain_timeout" if done.left else "drain_stuck"), "drain_s": round(done.seconds, 1), "drain_summarize_calls": done.summarize_calls,
+                       "drain_left": done.left, "drain_stuck": done.stuck}
+            if done.left:
                 ctx.store.update_run(["notes", "drain_timeout", job.ident], done.left)
+            if done.stuck:
+                ctx.store.update_run(["notes", "drain_stuck", job.ident], done.stuck)
     finally:
         cli.stop_stack(stack)
+    if idle and (asked := idle_chat.requests(idle.log) - asked_before) > 0:  # the stand-in must never be asked to write: that is a finding, so the feed FAILS
+        ctx.store.update_run(["notes", "chat_model_requests", job.ident], asked)
+        print(f"{job.question.id}: CHAT MODEL WAS ASKED TO WRITE {asked} time(s) during the features-on feed of {job.ident} (see {idle.log.name}); the feed is failed", flush=True)
+        raise FeedFailed(f"the chat model was asked to write {asked} time(s) during a features-on feed (the idle stand-in refused them)")
     ignored = [{k: v for k, v in e.items() if k != "event"} for run in runs for e in run.of_kind("setting_ignored")]
     failed = sum(get_int(e, "compactionFailed") for run in runs for e in run.of_kind("run_end"))
     return {"ident": job.ident, "qid": job.question.id, "mode": job.mode, "window": job.window, "group": job.group, "run_id": ctx.run_id,

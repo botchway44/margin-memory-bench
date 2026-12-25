@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from margin_bench.e2e import idle_chat
-from margin_bench.e2e.drain import drain
+from margin_bench.e2e.drain import RequestTimeout, drain
 from margin_bench.e2e.procs import ProcessManager, pick_port, wait_http
 from margin_bench.e2e.results import ConfigMismatch, Key, ResultStore
 
@@ -112,7 +112,9 @@ def test_the_ask_phase_stays_off_and_has_no_chat_model_url_in_the_stack_command(
     assert feed_stack[feed_stack.index("--background-jobs") + 1] == "on"
     assert ask_stack[ask_stack.index("--background-jobs") + 1] == "off"
     got = ResultStore(tmp_path / "work").read(Key("qa", 1, 4096, "margin", True))
-    assert got["background_jobs"] is True
+    assert got["background_jobs"] is False and got["feed_background_jobs"] is True  # the ask ran with the jobs off
+    versions = got["versions"]
+    assert isinstance(versions, dict) and versions["background_jobs"] is False and versions["feed_background_jobs"] is True
 
 
 def test_a_work_folder_cannot_be_resumed_with_the_other_setting(tmp_path: Path) -> None:
@@ -130,3 +132,54 @@ def test_off_runs_keep_their_settings_hash_and_start_no_stub(tmp_path: Path) -> 
     (argv,) = stack_argvs(tmp_path)
     assert argv[argv.index("--background-jobs") + 1] == "off" and "--model" not in argv
     assert "drain" not in fed(tmp_path / "work")
+
+
+def test_a_request_to_the_idle_chat_stub_fails_the_feed_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("FAKE_CLI_ASK_CHAT", "1")
+    qs = write_questions(tmp_path, [question("qa")])
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--background-jobs", "on") == 0
+    work = tmp_path / "work"
+    assert list((work / "stores").glob("*.fed.json")) == []  # the feed is FAILED, so nothing is asked on it
+    assert "CHAT MODEL WAS ASKED TO WRITE" in capsys.readouterr().out
+    notes = json.loads((work / "run.json").read_text(encoding="utf-8"))["notes"]
+    assert next(iter(notes["chat_model_requests"].values())) >= 1
+    failed = ResultStore(work).failed_path(Key("qa", 1, 4096, "margin", True))
+    assert failed.is_file() and "chat model" in failed.read_text(encoding="utf-8")
+
+
+def test_an_off_run_resumed_with_on_is_refused_and_so_is_on_resumed_with_off(tmp_path: Path) -> None:
+    qs = write_questions(tmp_path, [question("qa")])
+    assert drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--phase", "feed", "--background-jobs", "on") == 0
+    with pytest.raises(ConfigMismatch, match="feed_background_jobs"):
+        drive(tmp_path, qs, "--mode", "1", "--window", "4096", "--phase", "feed")
+
+
+def test_a_request_timeout_counts_as_still_pending_not_a_failure() -> None:
+    clock = Clock()
+    answers: list[object] = [RequestTimeout("slow"), {"pending": 0, "failed": False}, {"started": False}, {"working": False}]
+
+    def call(url: str, body: dict[str, object] | None) -> dict[str, object]:
+        item = answers.pop(0)
+        if isinstance(item, RequestTimeout):
+            raise item
+        assert isinstance(item, dict)
+        return item
+
+    done = drain("http://x", ["c1"], 100, poll=1, sleep=clock.sleep, clock=clock, call=call)
+    assert done.ok and done.summarize_calls == 2
+
+
+def test_a_page_that_keeps_failing_is_recorded_as_stuck_and_the_next_chat_goes_on() -> None:
+    clock = Clock()
+    seen: list[str] = []
+
+    def call(url: str, body: dict[str, object] | None) -> dict[str, object]:
+        chat = str((body or {}).get("conv", ""))
+        if url.endswith("/summarize"):
+            seen.append(chat)
+            return {"pending": 4, "failed": True} if chat == "c1" else {"pending": 0, "failed": False}
+        return {"started": False} if url.endswith("/backfill") else {"working": False}
+
+    done = drain("http://x", ["c1", "c2"], 100000, poll=1, sleep=clock.sleep, clock=clock, call=call)
+    assert not done.ok and len(done.stuck) == 1 and done.stuck[0].startswith("c1: pages failed (pending 4") and clock.now < 100
+    assert seen.count("c1") <= 10 and "c2" in seen

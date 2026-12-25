@@ -70,6 +70,7 @@ class Result:
     # S3b, measured from the request dumps (evidence.py has the exact definitions); null = not measured, and the value of every older result file
     evidence_live_at_question: bool | None = None
     evidence_tool: str | None = None
+    feed_background_jobs: bool = False  # the store's background jobs ran during the FEED (the ask always runs with them off, so `background_jobs` is False in every ask result)
     settings_ignored: list[dict[str, object]] = field(default_factory=list)  # the CLI's `setting_ignored` events: they show whether temperature and seed were applied
     feed_names: dict[str, str] = field(default_factory=dict)  # neutral tag, chat and project names the model saw (they carry no question id and no arm name)
     snapshot_sha256: str = ""  # hash of the copy of the fed store this arm asked (two arms of one feed show the same hash)

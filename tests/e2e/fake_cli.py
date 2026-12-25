@@ -111,6 +111,11 @@ def serve_background_jobs(model_url: str) -> int:
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers.get("content-length") or 0))
             if self.path.startswith("/api/notebook/summarize"):
+                if os.environ.get("FAKE_CLI_ASK_CHAT") == "1" and model_url:  # a store that (wrongly) asks the chat model to write
+                    try:
+                        urllib.request.urlopen(urllib.request.Request(f"{model_url}/v1/chat/completions", data=b"{}", method="POST"), timeout=5)
+                    except OSError:
+                        pass
                 if not chat_model_idle(model_url):
                     self.reply({"summarized": 0, "pending": None, "failed": False, "skipped": "the chat model is busy or not reachable"})
                     return
