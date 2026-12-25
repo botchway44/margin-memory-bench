@@ -130,6 +130,10 @@ def run_ask_phase(ctx: Context, spec: ServerSpec, window: int, todo: list[Item],
         chat = serversmod.start_chat_server(ctx.procs, spec, window, log_dir)
         servers = Servers(summary.url, chat.url, window, (summary.pid, chat.pid))
         sampler.window_start(window, chat.pid)
+        for over in paper.exact_too_long(chat.url, [(q, arm) for (q, _m, _w, arm), _j, _f in runnable if paper.is_single_call(arm) and paper.drops_alone(q, arm)], window, ctx.paper_max_tokens):
+            ctx.store.write_failed(Key(over.qid, 1, window, over.arm, ctx.background_jobs), over.record(ctx.run_id))  # truly over the window by the server's own count: that arm of that question only
+            state.dropped_arms.add((over.qid, 1, window, over.arm))
+            print(f"{over.qid} mode 1 window {window} {over.arm}: DROPPED, the prompt is {over.tokens} tokens by the server's count (prompt_too_long), this arm only (see failed/)", flush=True)
         for (question, mode, _w, arm), job, fed in runnable:
             if is_dropped(state, question, mode, window, arm):
                 continue

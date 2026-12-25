@@ -132,6 +132,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     background = args.background_jobs == "on"
     ids = ",".join(x for x in (args.ids, ",".join(subset_ids(args.subset)) if args.subset else "") if x)
     questions = selected(load(args.questions), ids)
+    try:
+        for q in questions:
+            lanes.lane_of(q)  # two lanes claiming one question: refuse now, not with a traceback in the middle of the plan
+    except lanes.LaneError as error:
+        raise SystemExit(f"refused to start: {error}") from error
     revealing = paths.revealing_words(args.work, [lane for lane in lanes.lanes() if any(lane.claims(q) for q in questions)])  # a lane's words count only when the lane claims a question of this run
     if revealing and not args.allow_revealing_path:
         raise SystemExit(f"--work {args.work} holds {revealing}: the model reads the fed store's path in its chat text, so it would learn this is a benchmark. Use a neutral folder (for example ~/w/a) or pass --allow-revealing-path")
@@ -142,9 +147,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         arms = arms[::-1]  # and the arms in the opposite order (forward: margin before hybrid, reverse: hybrid before margin)
     control = paper.control_ids(questions, args.control_sample) if args.control_sample is not None else None
     lane_note = paper.preflight(questions, arms, args, control)
+    too_long = paper.find_too_long(questions, arms, list(args.window), args.paper_max_tokens, control)  # a prompt that does not fit is a failed arm, not a refused run
+    unfit = {(t.qid, t.window, t.arm) for t in too_long}
     store = ResultStore(args.work)
     # floor and oracle are one chat and paper-oracle is one call: they have no Mode, so they run once, as Mode 1
-    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if not paper.is_single_call(a) or paper.wanted(q, a, control)]
+    plan = [(q, m, w, a) for w in args.window for a in arms for m in (sorted(set(args.mode)) if a in MEMORY_ARMS else [1]) for q in questions if (q.id, w, a) not in unfit and (not paper.is_single_call(a) or paper.wanted(q, a, control))]
     keys = {t: Key(t[0].id, t[1], t[2], t[3], background) for t in plan}
     records = [] if args.retry_failed else store.failed_records()
     by_id = {q.id: q for q in questions}
@@ -156,6 +163,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{len(plan)} runs, {len(plan) - len(todo) - len(dropped)} finished, {len(todo)} to do" + (f", {len(dropped)} dropped (failed twice; --retry-failed runs them again)" if dropped else ""), flush=True)
     if lane_note:
         print(lane_note, flush=True)
+    for window in sorted({t.window for t in too_long}):
+        print(f"{sum(1 for t in too_long if t.window == window)} prompt(s) too long for the window {window} (estimated; recorded in failed/ as prompt_too_long, the other runs go on)", flush=True)
     if args.dry_run:
         for q, m, w, a in todo:
             print(f"would run {q.id} mode {m} window {w} arm {a} background-jobs {args.background_jobs}")
@@ -205,6 +214,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     versions: dict[str, object] = {"margin_cli_commit": commit, "models": models, **inputs, "python": sys.version.split()[0],
                                    **margin.provenance(repo, args.cli)}  # margin_repo_commit (git -C $MARGIN_REPO rev-parse HEAD) and margin_cli_version, in every result file
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for over in too_long:
+        store.write_failed(Key(over.qid, 1, over.window, over.arm, background), over.record(run_id))
     install_signal_handlers()
     with ProcessManager(args.work / "logs" / run_id) as procs:
         wants_embedding = ("hybrid" in arms or PRODUCT_ARM in arms) and todo and args.phase != "feed"

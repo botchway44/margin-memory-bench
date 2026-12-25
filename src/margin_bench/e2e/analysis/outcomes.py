@@ -44,6 +44,7 @@ class Outcomes:
     unjudged: dict[Cell, list[str]] = field(default_factory=dict)
     judge_errors: dict[Cell, list[str]] = field(default_factory=dict)  # the judge's reply was unusable (verdict `path: "error"`): left out and counted
     failed: dict[Cell, list[str]] = field(default_factory=dict)  # dropped after two failed attempts: a record in failed/, no result file
+    too_long: dict[Cell, list[str]] = field(default_factory=dict)  # the part of `failed` whose prompt did not fit the window (reason prompt_too_long): never attempted, counted once
     ended: dict[Cell, int] = field(default_factory=dict)  # answers whose run ended early (turn_limit, loop, stalled): a recorded model outcome, counted per cell
     attempted: dict[Cell, int] = field(default_factory=dict)  # result files plus dropped records of the cell: the denominator of the share dropped
 
@@ -65,14 +66,14 @@ class Outcomes:
             for key in sorted(set(self.cells) | set(self.failed) | set(self.unjudged) | set(self.judge_errors)):
                 if qid in self.cells.get(key, {}):
                     continue
-                reason = "failed twice (dropped)" if qid in self.failed.get(key, []) else "no judge verdict" if qid in self.unjudged.get(key, []) else "judge reply unusable" if qid in self.judge_errors.get(key, []) else "no result"
+                reason = "prompt did not fit the window (not attempted)" if qid in self.too_long.get(key, []) else "failed twice (dropped)" if qid in self.failed.get(key, []) else "no judge verdict" if qid in self.unjudged.get(key, []) else "judge reply unusable" if qid in self.judge_errors.get(key, []) else "no result"
                 why.setdefault(qid, []).append(f"{reason} in {key[0]} mode {key[1]} {key[2] // 1024}K")
         return frozenset(every), why
 
     def restricted(self) -> Outcomes:
         """The same outcomes with every cell cut to the common question set."""
         keep, _ = self.common()
-        return Outcomes({k: {q: o for q, o in v.items() if q in keep} for k, v in self.cells.items()}, unjudged=self.unjudged, judge_errors=self.judge_errors, failed=self.failed, attempted=self.attempted, ended=self.ended)
+        return Outcomes({k: {q: o for q, o in v.items() if q in keep} for k, v in self.cells.items()}, unjudged=self.unjudged, judge_errors=self.judge_errors, failed=self.failed, too_long=self.too_long, attempted=self.attempted, ended=self.ended)
 
     def arms(self) -> list[str]:
         return sorted({k[0] for k in self.cells})
@@ -124,6 +125,8 @@ def load(work: Path, label: str = "official", background: str = "off", repeat: i
         if parsed is not None and parsed[1] == repeat and not (work / "results" / path.relative_to(work / "failed")).is_file():
             failed_key: Cell = (path.parent.name, int(path.parents[2].name.removeprefix("mode")), int(path.parents[1].name))
             out.failed.setdefault(failed_key, []).append(parsed[0])
+            if get_str(as_dict(json.loads(path.read_text(encoding="utf-8")), str(path)), "reason") == "prompt_too_long":
+                out.too_long.setdefault(failed_key, []).append(parsed[0])
             out.attempted[failed_key] = out.attempted.get(failed_key, 0) + 1
     return out
 
