@@ -5,7 +5,7 @@ Written 2026-12-23, before any full run. Retrieval only: no chat model. Code: `s
 ## Questions
 
 1. **Lost in the Middle (LitM)** puts the single gold passage at position 0, 4, 9, 14 or 19 of 20. A long window is known to lose the middle. Does a search care where the passage was? It should not, so by-position recall is a control for the harness, not a finding. The real question on this data: does hybrid (Margin's FTS5 fused with bge-small) find the gold passage more often than FTS5 alone, in a small corpus (the question's own 20 passages) and in a big one (all passages of all questions pooled, about 50 000)?
-2. **NoLiMa** hides a needle that shares almost no words with the question ("Actually, Yuki lives next to the Semper Opera House" against "Which character has been to Dresden?") in a book, at a context length and a depth. Can the search still return the chunk that holds the needle? FTS5 is expected to be near zero; the question is how much of that hybrid recovers.
+2. **NoLiMa** hides a needle that shares almost no words with the question (for example a statement that a person lives next to a landmark, against a question about the city that landmark is in) in a book, at a context length and a depth. Can the search still return the chunk that holds the needle? FTS5 is expected to be near zero; the question is how much of that hybrid recovers.
 
 ## Fixed before the run
 

@@ -4,7 +4,7 @@ Replicable benchmarks of the memory in [Margin](https://github.com/botchway44/ma
 
 **Status:** retrieval benchmark done; end-to-end benchmark built and piloted, full runs still to come.
 
-**Also:** `margin_bench.longctx` runs retrieval-only checks on Lost in the Middle (MIT) and NoLiMa (Adobe research licence): FTS5, dense and hybrid, paired cluster bootstrap, no chat model. Results: `docs/results/litm-retrieval-2026-12-23/` and `docs/results/nolima-retrieval-2026-12-23/` (NoLiMa: aggregate tables only, data not redistributed, publication of scores undecided). Plan: `docs/plans/long-context-retrieval.md`.
+**Also:** `margin_bench.longctx` runs retrieval-only checks on Lost in the Middle (MIT) and NoLiMa (Adobe research licence): FTS5, dense and hybrid, paired cluster bootstrap, no chat model. Results: `docs/results/litm-retrieval-2026-12-23/` (NoLiMa scores are not published; its licence is research-only). Plan: `docs/plans/long-context-retrieval.md`.
 
 ## Headline result (retrieval, 2026-12-17)
 

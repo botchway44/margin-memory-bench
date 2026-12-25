@@ -1,6 +1,6 @@
 """NoLiMa (Modarressi et al. 2025, Adobe Research Licence: noncommercial research), retrieval only: can the search return the chunk that holds the needle?
 
-The needle shares almost no word with the question ("Actually, Yuki lives next to the Semper Opera House." against "Which character has been to Dresden?"). We cut a book into
+The needle shares almost no word with the question (a statement about a landmark against a question about its city). We cut a book into
 chunks of 900 characters, plant the needle in the chunk that covers a depth, and ask the question. A document is one chunk; the gold document is the chunk holding the needle.
 Design and the choices that differ from the NoLiMa harness: docs/plans/long-context-retrieval.md.
 
